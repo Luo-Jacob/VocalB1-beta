@@ -1,14 +1,25 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using VocalB1.Core.Serialization;
 
 namespace VocalB1.Core.Configuration;
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum EngineBackend
+{
+    NativeC,
+    Python,
+}
+
 /// <summary>
-/// Engine runtime configuration: Python interpreter, repository root, and bridge script location.
+/// Engine runtime configuration: backend selection, Python interpreter, repository root, and bridge script location.
 /// Defaults are auto-detected by <see cref="Discover"/> and can be overridden in ui/engine.settings.json.
 /// </summary>
 public sealed class EngineOptions
 {
+    /// <summary>Selected synthesis backend (NativeC is zero-Python-dependency; Python uses the original WORLD bridge).</summary>
+    public EngineBackend Backend { get; set; } = EngineBackend.NativeC;
+
     /// <summary>Root directory of the repository containing the Python synthesis engine (with VocalB1Synthesizer.py).</summary>
     public string RepositoryRoot { get; set; } = string.Empty;
 

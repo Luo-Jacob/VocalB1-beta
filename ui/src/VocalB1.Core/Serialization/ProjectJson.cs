@@ -174,6 +174,40 @@ public static class ProjectJson
         project.Lyrics ??= [];
         project.ParameterSets ??= [];
         project.Singers ??= [];
+        project.InstrumentTracks ??= [];
+        project.MasterEffects ??= [];
+
+        foreach (var effect in project.MasterEffects)
+            SanitizeEffect(effect);
+
+        foreach (var track in project.InstrumentTracks)
+        {
+            if (string.IsNullOrWhiteSpace(track.Id))
+                track.Id = Guid.NewGuid().ToString("N");
+            track.Name ??= "乐器";
+            track.PluginId ??= string.Empty;
+            track.InstrumentId ??= string.Empty;
+            track.ConfigJson ??= "{}";
+            if (!double.IsFinite(track.MixGain))
+                track.MixGain = 1.0;
+            if (!double.IsFinite(track.Pan))
+                track.Pan = 0.0;
+            track.Notes ??= [];
+            foreach (var note in track.Notes)
+            {
+                if (string.IsNullOrWhiteSpace(note.Id))
+                    note.Id = Guid.NewGuid().ToString("N");
+                if (!double.IsFinite(note.BeatStart) || note.BeatStart < 1.0)
+                    note.BeatStart = 1.0;
+                if (!double.IsFinite(note.BeatEnd) || note.BeatEnd <= note.BeatStart)
+                    note.BeatEnd = note.BeatStart + 1.0;
+                note.MidiNote = Math.Clamp(note.MidiNote, 0, 127);
+                if (!double.IsFinite(note.Velocity))
+                    note.Velocity = 0.8;
+                note.Velocity = Math.Clamp(note.Velocity, 0.0, 1.0);
+                note.Label ??= string.Empty;
+            }
+        }
 
         foreach (var lyric in project.Lyrics)
         {
@@ -229,6 +263,9 @@ public static class ProjectJson
                 singer.MixGain = 1.0;
             singer.Spatial ??= new SpatialTrajectory();
             singer.Spatial.Normalize();
+            singer.Effects ??= [];
+            foreach (var effect in singer.Effects)
+                SanitizeEffect(effect);
         }
 
         // A lyric must belong to at most one singer. Duplicate bindings are broken explicitly so the
@@ -287,6 +324,11 @@ public static class ProjectJson
             node.InputDefaults ??= [];
             node.FormantIndex = Math.Clamp(node.FormantIndex, 0, 6);
             node.Field = VoicebankField.Get(node.Field).Key;
+            node.PluginId ??= string.Empty;
+            node.PluginNodeTypeId ??= string.Empty;
+            node.PluginConfigJson ??= "{}";
+            node.PluginInputCount = Math.Max(0, node.PluginInputCount);
+            node.PluginOutputCount = Math.Max(1, node.PluginOutputCount);
 
             if (node.Kind == NodeKind.ParameterInput
                 && (string.IsNullOrWhiteSpace(node.Text) || !ParameterKeys.TryGet(node.Text, out _)))
@@ -325,6 +367,16 @@ public static class ProjectJson
         }
 
         return graph;
+    }
+
+    private static void SanitizeEffect(AudioEffectSlot effect)
+    {
+        if (string.IsNullOrWhiteSpace(effect.Id))
+            effect.Id = Guid.NewGuid().ToString("N");
+        effect.PluginId ??= string.Empty;
+        effect.EffectId ??= string.Empty;
+        effect.DisplayName ??= string.Empty;
+        effect.ConfigJson ??= "{}";
     }
 
     public static void Save(ProjectDocument project, string path, string? baseDirectory = null)

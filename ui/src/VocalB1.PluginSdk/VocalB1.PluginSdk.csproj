@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>VocalB1.PluginSdk</AssemblyName>
+    <RootNamespace>VocalB1.PluginSdk</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VocalB1.Core\VocalB1.Core.csproj" />
+  </ItemGroup>
+
+</Project>

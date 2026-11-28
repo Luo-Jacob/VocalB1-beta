@@ -153,6 +153,9 @@ public enum NodeKind
 
     /// <summary>Breath summary: packs the breath-related settings for the output node.</summary>
     BreathParameters,
+
+    /// <summary>Custom node provided by a loaded plugin (or preserved as placeholder when missing).</summary>
+    PluginNode,
 }
 
 /// <summary>
@@ -323,6 +326,9 @@ public static class NodeCatalog
 
         Add(new NodeDefinition(NodeKind.Divide, "除法 ÷", CategoryMath, "#4E5C6E",
             [new NodeSocket("A"), new NodeSocket("B", 1)], [new NodeSocket("值")]));
+
+        Add(new NodeDefinition(NodeKind.PluginNode, "插件节点", "插件", "#5B4B8A",
+            [new NodeSocket("输入")], [new NodeSocket("输出")]));
     }
 
     private static void Add(NodeDefinition definition) => Definitions[definition.Kind] = definition;
@@ -426,8 +432,52 @@ public sealed class ParameterNode
     /// <summary>Unwired input socket values. Missing entries fall back to the catalogue defaults.</summary>
     public List<double> InputDefaults { get; set; } = [];
 
+    /// <summary>Owning plugin ID when <see cref="Kind"/> is <see cref="NodeKind.PluginNode"/>.</summary>
+    public string PluginId { get; set; } = string.Empty;
+
+    /// <summary>Custom node type ID within the plugin when <see cref="Kind"/> is <see cref="NodeKind.PluginNode"/>.</summary>
+    public string PluginNodeTypeId { get; set; } = string.Empty;
+
+    /// <summary>Plugin-specific JSON configuration for <see cref="NodeKind.PluginNode"/>.</summary>
+    public string PluginConfigJson { get; set; } = "{}";
+
+    /// <summary>Cached socket counts so links survive if the plugin is absent on another machine.</summary>
+    public int PluginInputCount { get; set; } = 1;
+
+    public int PluginOutputCount { get; set; } = 1;
+
+    /// <summary>Resolves static or plugin-provided node metadata; returns a placeholder definition if missing.</summary>
+    public NodeDefinition ResolveDefinition()
+    {
+        if (Kind != NodeKind.PluginNode)
+            return NodeCatalog.Get(Kind);
+
+        if (!string.IsNullOrWhiteSpace(PluginId)
+            && !string.IsNullOrWhiteSpace(PluginNodeTypeId)
+            && PluginNodeRegistry.Current?.TryGetDefinition(PluginId, PluginNodeTypeId, out var def) == true
+            && def is not null)
+        {
+            return new NodeDefinition(
+                NodeKind.PluginNode,
+                string.IsNullOrWhiteSpace(def.Title) ? PluginNodeTypeId : def.Title,
+                string.IsNullOrWhiteSpace(def.Category) ? "插件" : def.Category,
+                string.IsNullOrWhiteSpace(def.Color) ? "#5B4B8A" : def.Color,
+                def.Inputs.Length > 0 ? def.Inputs : [],
+                def.Outputs.Length > 0 ? def.Outputs : [new NodeSocket("输出")]);
+        }
+
+        var inCount = Math.Max(0, PluginInputCount);
+        var outCount = Math.Max(1, PluginOutputCount);
+        var inputs = Enumerable.Range(1, inCount).Select(i => new NodeSocket($"输入 {i}")).ToArray();
+        var outputs = Enumerable.Range(1, outCount).Select(i => new NodeSocket($"输出 {i}")).ToArray();
+        var missingTitle = string.IsNullOrWhiteSpace(PluginNodeTypeId)
+            ? "缺失插件节点"
+            : $"缺失插件:{PluginNodeTypeId}";
+        return new NodeDefinition(NodeKind.PluginNode, missingTitle, "插件", "#8A4545", inputs, outputs);
+    }
+
     public string DisplayTitle => string.IsNullOrWhiteSpace(Label)
-        ? NodeCatalog.Get(Kind).Title
+        ? ResolveDefinition().Title
         : Label;
 
     /// <summary>Compact description of the configured value, drawn inside the node body and in the list.</summary>
@@ -461,6 +511,11 @@ public sealed class ParameterNode
         NodeKind.Subtract => "A − B",
         NodeKind.Multiply => "A × B",
         NodeKind.Divide => "A ÷ B",
+        NodeKind.PluginNode => string.IsNullOrWhiteSpace(PluginId)
+            ? "未绑定插件"
+            : PluginNodeRegistry.Current?.TryGetDefinition(PluginId, PluginNodeTypeId, out _) == true
+                ? $"{PluginId}"
+                : $"缺失插件 ({PluginId}) · 直通",
         _ => string.Empty,
     };
 
@@ -485,7 +540,7 @@ public sealed class ParameterNode
     {
         if (index >= 0 && index < InputDefaults.Count)
             return InputDefaults[index];
-        var sockets = NodeCatalog.Get(Kind).Inputs;
+        var sockets = ResolveDefinition().Inputs;
         return index >= 0 && index < sockets.Length ? sockets[index].Default : 0;
     }
 
@@ -523,6 +578,11 @@ public sealed class ParameterNode
         Max = Max,
         Curve = Curve.Clone(),
         InputDefaults = [.. InputDefaults],
+        PluginId = PluginId,
+        PluginNodeTypeId = PluginNodeTypeId,
+        PluginConfigJson = PluginConfigJson,
+        PluginInputCount = PluginInputCount,
+        PluginOutputCount = PluginOutputCount,
     };
 }
 
@@ -617,6 +677,37 @@ public sealed class ParameterNodeGraph
         return node;
     }
 
+    /// <summary>Adds a custom node provided by a loaded plugin and seeds its default socket values.</summary>
+    public ParameterNode AddPluginNode(
+        string pluginId,
+        string nodeTypeId,
+        double x,
+        double y,
+        PluginNodeRuntimeDefinition? definition = null)
+    {
+        if (definition is null)
+            PluginNodeRegistry.Current?.TryGetDefinition(pluginId, nodeTypeId, out definition);
+
+        var inputs = definition?.Inputs ?? [new NodeSocket("输入")];
+        var outputs = definition?.Outputs ?? [new NodeSocket("输出")];
+        var node = new ParameterNode
+        {
+            Kind = NodeKind.PluginNode,
+            X = x,
+            Y = y,
+            PluginId = pluginId,
+            PluginNodeTypeId = nodeTypeId,
+            PluginConfigJson = "{}",
+            PluginInputCount = inputs.Length,
+            PluginOutputCount = Math.Max(1, outputs.Length),
+        };
+        for (var i = 0; i < inputs.Length; i++)
+            node.InputDefaults.Add(inputs[i].Default);
+
+        Nodes.Add(node);
+        return node;
+    }
+
     public void RemoveNode(string nodeId)
     {
         Nodes.RemoveAll(n => n.Id == nodeId);
@@ -646,8 +737,8 @@ public sealed class ParameterNodeGraph
     /// <summary>Whether the two sockets exist and carry the same data type (scalar / bundle).</summary>
     public static bool CanConnect(ParameterNode source, int fromSocket, ParameterNode target, int toSocket)
     {
-        var outputs = NodeCatalog.Get(source.Kind).Outputs;
-        var inputs = NodeCatalog.Get(target.Kind).Inputs;
+        var outputs = source.ResolveDefinition().Outputs;
+        var inputs = target.ResolveDefinition().Inputs;
         if (fromSocket < 0 || fromSocket >= outputs.Length || toSocket < 0 || toSocket >= inputs.Length)
             return false;
         return outputs[fromSocket].Type == inputs[toSocket].Type;

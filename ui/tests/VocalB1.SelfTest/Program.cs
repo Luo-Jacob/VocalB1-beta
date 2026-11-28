@@ -10,6 +10,7 @@ using VocalB1.Core.Pitch;
 using VocalB1.Core.Serialization;
 using VocalB1.Engine.Audio;
 using VocalB1.Engine.Bridge;
+using VocalB1.Engine.Native;
 
 namespace VocalB1.SelfTest;
 
@@ -46,6 +47,8 @@ internal static class Program
         TestVoicebankResolver();
         TestMeasuredFormants();
         TestLocalization();
+        TestPlugins();
+        await TestNativeCEngineAsync();
         await TestEngineHandshakeAsync(runRender);
         await TestRenderAsync(runRender);
 
@@ -666,10 +669,17 @@ internal static class Program
         Check("示例字典结构合法", sample.Validate().Count == 0, string.Join("; ", sample.Validate()));
 
         var libraryRoot = LoadOptions().LibraryRoot;
-        var resolved = DictionaryResolver.Resolve(
-            sample.Entries[0], Path.GetDirectoryName(samplePath), libraryRoot, 1, 1, "G4", sample.DefaultSrcPitch);
-        Check("示例字典音频可在声库中定位", resolved.Count == sample.Entries[0].Parts.Count,
-            resolved.FirstOrDefault()?.Audio ?? "（无）");
+        if (Directory.Exists(libraryRoot) && Directory.EnumerateFiles(libraryRoot, "*.wav").Any())
+        {
+            var resolved = DictionaryResolver.Resolve(
+                sample.Entries[0], Path.GetDirectoryName(samplePath), libraryRoot, 1, 1, "G4", sample.DefaultSrcPitch);
+            Check("示例字典音频可在声库中定位", resolved.Count == sample.Entries[0].Parts.Count,
+                resolved.FirstOrDefault()?.Audio ?? "（无）");
+        }
+        else
+        {
+            Console.WriteLine("  [SKIP] 示例字典声库音频定位（仓库 voicebank/ 未放置声库文件）");
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1592,6 +1602,229 @@ internal static class Program
         var han = new System.Text.RegularExpressions.Regex(@"[\u4e00-\u9fff]");
         var leaked = en.Where(p => han.IsMatch(p.Value)).Select(p => p.Key).ToList();
         Check("三语：英文译文里没有汉字", leaked.Count == 0, string.Join(",", leaked.Take(5)));
+    }
+
+    // ------------------------------------------------------------------
+    // 14. Plugin data preservation, missing-plugin warning/passthrough, audio pipeline
+    // ------------------------------------------------------------------
+    private sealed class MockNodeRuntime : IPluginNodeRuntime
+    {
+        public bool TryGetDefinition(string pluginId, string nodeTypeId, out PluginNodeRuntimeDefinition? definition)
+        {
+            if (pluginId == "mock.plugin" && nodeTypeId == "mock.double")
+            {
+                definition = new PluginNodeRuntimeDefinition
+                {
+                    PluginId = pluginId,
+                    NodeTypeId = nodeTypeId,
+                    Title = "倍增节点",
+                    Inputs = [new NodeSocket("值", 2.0)],
+                    Outputs = [new NodeSocket("输出")],
+                };
+                return true;
+            }
+            definition = null;
+            return false;
+        }
+
+        public bool TryEvaluate(ParameterNode node, int outputSocket, FrameGlobals globals, double[] inputs,
+            out double result, out string? warning)
+        {
+            warning = null;
+            if (node.PluginId == "mock.plugin" && node.PluginNodeTypeId == "mock.double")
+            {
+                result = (inputs.Length > 0 ? inputs[0] : 0.0) * 2.0;
+                return true;
+            }
+            result = 0;
+            return false;
+        }
+    }
+
+    private static void TestPlugins()
+    {
+        // 1. Missing plugin node: JSON round-trip preserves node + links, evaluator warns & passes through
+        var project = ProjectFactory.CreateEmpty(@"C:\nonexistent_bank");
+        var param = project.ParameterSets[0];
+        var num = param.Graph.Add(NodeKind.Number, 10, 10);
+        num.Value = 0.75;
+        var missingNode = param.Graph.AddPluginNode("missing.author.plugin", "missing.node", 220, 10);
+        var breathSummary = param.Graph.Nodes.First(n => n.Kind == NodeKind.BreathParameters);
+        param.Graph.Connect(num.Id, 0, missingNode.Id, 0);
+        param.Graph.Connect(missingNode.Id, 0, breathSummary.Id, 3);
+
+        project.InstrumentTracks.Add(new InstrumentTrackDocument
+        {
+            Name = "测试电钢",
+            PluginId = "missing.author.plugin",
+            InstrumentId = "missing.inst",
+            MixGain = 0.8,
+            Pan = -0.25,
+            Notes = [new InstrumentNote { BeatStart = 1, BeatEnd = 3, MidiNote = 60, Velocity = 0.9 }],
+        });
+        project.MasterEffects.Add(new AudioEffectSlot
+        {
+            PluginId = "missing.author.plugin",
+            EffectId = "missing.fx",
+            DisplayName = "缺失效果",
+        });
+
+        var roundTrip = ProjectJson.Deserialize(ProjectJson.Serialize(project));
+        var loadedMissing = roundTrip.ParameterSets[0].Graph.Nodes.FirstOrDefault(n => n.Kind == NodeKind.PluginNode);
+        Check("插件：缺失插件节点与连线在 JSON 往返后完整保留",
+            loadedMissing is not null
+            && loadedMissing.PluginId == "missing.author.plugin"
+            && loadedMissing.PluginNodeTypeId == "missing.node"
+            && roundTrip.ParameterSets[0].Graph.LinkInto(breathSummary.Id, 3)?.FromNode == loadedMissing.Id
+            && roundTrip.InstrumentTracks.Count == 1
+            && roundTrip.MasterEffects.Count == 1);
+
+        var warnings = new List<string>();
+        var profile = VoicebankFormantProfile.Load(null);
+        var evalMissing = new NodeGraphEvaluator(
+            roundTrip.ParameterSets[0].Graph,
+            new FrameGlobals(0, 1, 0, 440, 9, "a", "あ", 0, 1, 0),
+            profile,
+            key => ParameterKeys.Get(key).Default,
+            pluginNodeRuntime: null,
+            onWarning: w => warnings.Add(w)).EvaluateOutputs();
+        Check("插件：缺失插件节点求值不抛异常且按输入 0 直通并提示警告",
+            Math.Abs(evalMissing["breathGain"] - 0.75) < 1e-9 && warnings.Count == 1);
+
+        var valIssues = ProjectValidator.Validate(roundTrip, checkAudioFiles: false, _ => false);
+        Check("插件：缺失插件校验只产生警告不阻止打开或渲染",
+            valIssues.Any(i => i.Severity == ProjectIssueSeverity.Warning && i.Message.Contains("missing.author.plugin"))
+            && !valIssues.Any(i => i.Message.Contains("missing.author.plugin") && i.Severity == ProjectIssueSeverity.Error));
+
+        // 2. Active mock plugin node runtime
+        var mockRuntime = new MockNodeRuntime();
+        var activeGraph = new ParameterNodeGraph();
+        var aNum = activeGraph.Add(NodeKind.Number, 0, 0);
+        aNum.Value = 1.5;
+        mockRuntime.TryGetDefinition("mock.plugin", "mock.double", out var mockDef);
+        var aNode = activeGraph.AddPluginNode("mock.plugin", "mock.double", 180, 0, mockDef);
+        var aBreath = activeGraph.Add(NodeKind.BreathParameters, 360, 0);
+        var aOut = activeGraph.Add(NodeKind.ParameterOutput, 540, 0);
+        activeGraph.Connect(aNum.Id, 0, aNode.Id, 0);
+        activeGraph.Connect(aNode.Id, 0, aBreath.Id, 3);
+        activeGraph.Connect(aBreath.Id, 0, aOut.Id, ParameterNodeGraph.BreathSocket);
+        var evalActive = new NodeGraphEvaluator(
+            activeGraph,
+            new FrameGlobals(0, 1, 0, 440, 9, "a", "あ", 0, 1, 0),
+            profile,
+            key => ParameterKeys.Get(key).Default,
+            pluginNodeRuntime: mockRuntime).EvaluateOutputs();
+        Check("插件：已加载节点运行时可正确逐帧求值", Math.Abs(evalActive["breathGain"] - 3.0) < 1e-9);
+
+        // 3. Audio pipeline (instrument WAV write + effect chain + TrackMixer)
+        var tmpDir = Path.Combine(Path.GetTempPath(), "VocalB1SelfTest", "plugins");
+        if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        Directory.CreateDirectory(tmpDir);
+
+        var left = Enumerable.Range(0, 4000).Select(i => 0.4 * Math.Sin(2 * Math.PI * 440 * i / 8000.0)).ToArray();
+        var right = left.ToArray();
+        var instWav = Path.Combine(tmpDir, "inst.wav");
+        PluginAudioPipeline.WriteInstrumentTrackWav(instWav, left, right, 8000, 1.0, 0.0, 16);
+
+        var fxOut = Path.Combine(tmpDir, "inst_fx.wav");
+        PluginAudioPipeline.ApplyEffectChain(
+            instWav,
+            fxOut,
+            [new AudioEffectSlot { PluginId = "fx.p", EffectId = "gain", DisplayName = "Gain", Enabled = true }],
+            (pid, eid) => pid == "fx.p" ? (l, r, sr, cfg) =>
+            {
+                for (var i = 0; i < l.Length; i++) { l[i] *= 0.5; r[i] *= 0.5; }
+            } : null);
+
+        var processed = PluginAudioPipeline.ReadWav(fxOut);
+        var peakAfter = processed.Left.Max(Math.Abs);
+        Check("插件：音频后处理管线与乐器 WAV 写入正常", processed.FrameCount == 4000 && peakAfter is > 0.15 and < 0.25);
+        Directory.Delete(tmpDir, true);
+    }
+
+    private static async Task TestNativeCEngineAsync()
+    {
+        var available = NativeEngineInterop.IsAvailable;
+        var version = NativeEngineInterop.GetVersion();
+        Check("C 引擎：vocalb1_native.dll 已加载并导出版本", available && version.Contains("vocalb1_native", StringComparison.OrdinalIgnoreCase), version);
+        if (!available)
+            return;
+
+        var tmpDir = Path.Combine(Path.GetTempPath(), "VocalB1SelfTest", "native_c");
+        if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            const int sr = 44100;
+            const int frames = sr / 2;
+            var left = new double[frames];
+            var right = new double[frames];
+            for (var i = 0; i < frames; i++)
+            {
+                var t = i / (double)sr;
+                var v = 0.45 * Math.Sin(2 * Math.PI * 440.0 * t)
+                      + 0.25 * Math.Sin(2 * Math.PI * 880.0 * t)
+                      + 0.15 * Math.Sin(2 * Math.PI * 1320.0 * t);
+                left[i] = v;
+                right[i] = v;
+            }
+
+            var samplePath = Path.Combine(tmpDir, "_a.wav");
+            NativeEngineInterop.WriteWavStereo(samplePath, left, right, frames, sr, 16);
+
+            var formants = new double[7];
+            var rc = NativeEngineInterop.AnalyzeWavFile(samplePath, out var f0Hz, out var ap, formants);
+            Check("C 引擎：声库 WAV 分析基频(≈440Hz)与7路共振峰正常",
+                rc == 0 && Math.Abs(f0Hz - 440.0) < 15.0 && ap is >= 0.0 and <= 1.0 && formants.All(f => double.IsFinite(f) && f > 50),
+                $"rc={rc}, f0={f0Hz:0.0}, ap={ap:0.00}");
+
+            var bars = new double[18];
+            var specOk = NativeEngineInterop.ComputeSpectrumBars(left.AsSpan(0, 512), sr, bars);
+            Check("C 引擎：FFT 实时频谱计算输出有效归一化频带", specOk && bars.Max() > 0.4 && bars.All(b => b is >= 0.0 and <= 1.0));
+
+            await using var client = new NativeCEngineClient();
+            await client.InitializeAsync();
+            var analysis = await client.AnalyzeVoicebankAsync(tmpDir);
+            VoicebankAnalysisCache.Set(tmpDir, analysis);
+            Check("C 引擎：零 Python 声库分解缓存结果有效", analysis.Phonemes.ContainsKey("_a"));
+
+            var doc = new ProjectDocument { Name = "C引擎测试", Bpm = 120 };
+            var lyric = new LyricDocument
+            {
+                Name = "L",
+                Segments = [new VoiceSegment { Audio = samplePath, SrcPitch = "A4", DstPitch = "C5", BeatStart = 1.0, BeatEnd = 2.0, Vowel = "a" }],
+            };
+            var param = new ParameterSet { Name = "P" };
+            doc.Lyrics.Add(lyric);
+            doc.ParameterSets.Add(param);
+            var singer = new SingerDocument { Name = "S", LibraryRoot = tmpDir, LyricId = lyric.Id, ParameterSetId = param.Id };
+            doc.Singers.Add(singer);
+
+            var plan = SingerRenderPlan.Build(doc, singer, 0, 1);
+            var outWav = Path.Combine(tmpDir, "out_c.wav");
+            NativeEngineInterop.ClearWavCache();
+            var res = await client.RenderAsync(new RenderRequest(doc, plan, outWav));
+            var hitsAfterFirst = NativeEngineInterop.GetWavCacheHits();
+            var res2 = await client.RenderAsync(new RenderRequest(doc, plan, outWav));
+            var hitsAfterSecond = NativeEngineInterop.GetWavCacheHits();
+            var rendered = PluginAudioPipeline.ReadWav(res2.OutputPath);
+            var peak = Math.Max(rendered.Left.Max(Math.Abs), rendered.Right.Max(Math.Abs));
+            Check("C 引擎：端到端合成输出非静音立体声 WAV（免 Python + AVX2 缓存命中）",
+                File.Exists(outWav) && rendered.FrameCount > 10000 && peak > 0.05 && hitsAfterFirst == 0 && hitsAfterSecond > 0,
+                $"frames={rendered.FrameCount}, peak={peak:0.000}, cacheHits={hitsAfterSecond}");
+
+            var opts = new EngineOptions { Backend = EngineBackend.NativeC };
+            await using var switcher = new SwitchableRenderEngine(opts);
+            var d1 = switcher.ActiveEngineDisplay;
+            switcher.ActiveBackend = EngineBackend.Python;
+            var d2 = switcher.ActiveEngineDisplay;
+            Check("C 引擎：SwitchableRenderEngine 可在 NativeC 与 Python 间切换",
+                d1.Contains("vocalb1_native", StringComparison.OrdinalIgnoreCase) && !d2.Contains("vocalb1_native", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        }
     }
 
     private static void Check(string name, bool ok, string? detail = null)

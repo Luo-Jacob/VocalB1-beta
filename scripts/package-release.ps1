@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Build the GitHub Release assets for VocalB1.
@@ -169,11 +169,19 @@ New-Item -ItemType Directory -Path $Stage -Force | Out-Null
 
 # ------------------------------------------------------------------ publish
 $publishDir = Join-Path $Stage '_publish'
+if (-not ($SkipDotnet -and (Test-Path -LiteralPath $publishDir))) {
+    $buildNativeScript = Join-Path $Root 'scripts/build-native.ps1'
+    if (Test-Path -LiteralPath $buildNativeScript) {
+        Write-Step 'Building vocalb1_native.dll (C11)'
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $buildNativeScript -Configuration Release
+        if ($LASTEXITCODE -ne 0) { throw "build-native.ps1 failed with exit code $LASTEXITCODE" }
+    }
+}
 if ($SkipDotnet -and (Test-Path -LiteralPath $publishDir)) {
     Write-Step 'Skipping dotnet publish (reusing previous output)'
 } else {
     Write-Step 'Publishing VocalB1.App'
-    $csproj = Join-Path $Root 'ui/src/VocalB1.App/VocalB1.App.csproj'
+    $csproj = Join-Path $Root 'ui/src/VocalB1.App/VocalB1.App.vbproj'
     if (-not (Test-Path -LiteralPath $csproj)) { throw "Project not found: $csproj" }
 
     $singleFile = -not $NoSingleFile.IsPresent
@@ -203,6 +211,14 @@ if ($SkipDotnet -and (Test-Path -LiteralPath $publishDir)) {
     & dotnet @dotnetArgs
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
     Write-Ok "published to $publishDir"
+
+    Write-Step 'Building OfficialPack plugin'
+    $officialPackProj = Join-Path $Root 'ui/plugins/VocalB1.Plugin.OfficialPack/VocalB1.Plugin.OfficialPack.vbproj'
+    if (Test-Path -LiteralPath $officialPackProj) {
+        & dotnet build $officialPackProj -c Release
+        if ($LASTEXITCODE -ne 0) { throw "dotnet build OfficialPack failed with exit code $LASTEXITCODE" }
+        Write-Ok 'built VocalB1.Plugin.OfficialPack'
+    }
 }
 
 # The csproj sets <AssemblyName>VocalB1</AssemblyName>, so the apphost is VocalB1.exe.
@@ -314,6 +330,17 @@ foreach ($variant in $variants) {
     New-Item -ItemType Directory -Path $vb -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $Root 'voicebank/README.md') -Destination $vb -Force
 
+    # 4.5 plugins (official + empty community folder)
+    $pluginsDest = Join-Path $target 'plugins'
+    New-Item -ItemType Directory -Path $pluginsDest -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $pluginsDest 'community') -Force | Out-Null
+    $pluginsReadme = Join-Path $Root 'plugins/README.md'
+    if (Test-Path -LiteralPath $pluginsReadme) { Copy-Item -LiteralPath $pluginsReadme -Destination $pluginsDest -Force }
+    $officialPluginsSrc = Join-Path $Root 'plugins/official'
+    if (Test-Path -LiteralPath $officialPluginsSrc) {
+        Copy-Item -LiteralPath $officialPluginsSrc -Destination $pluginsDest -Recurse -Force
+    }
+
     # 5. docs and metadata
     Copy-Item -LiteralPath (Join-Path $Root 'README.md')      -Destination $target -Force
     Copy-Item -LiteralPath (Join-Path $Root 'README.zh-CN.md') -Destination $target -Force
@@ -341,9 +368,9 @@ foreach ($variant in $variants) {
     $sizeMB = Get-SizeMB $target
     # 7.5 打包自检：任何运行时会 import 的模块缺一个就立刻失败，别把半成品发出去
     $required = @(
-        'VocalB1.exe', 'VocalB1Synthesizer.py', 'vocal_lib', 'languages', 'VERSION',
+        'VocalB1.exe', 'vocalb1_native.dll', 'VocalB1Synthesizer.py', 'vocal_lib', 'languages', 'VERSION',
         'analyze_voicebank.py', 'prosses_breath.py',
-        'ui\bridge\vocal_bridge.py', 'voicebank\README.md'
+        'ui\bridge\vocal_bridge.py', 'voicebank\README.md', 'plugins\README.md'
     )
     $absent = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $target $_)) })
     if ($absent.Count -gt 0) {

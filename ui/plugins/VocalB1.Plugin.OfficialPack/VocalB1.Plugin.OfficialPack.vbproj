@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <AssemblyName>VocalB1.Plugin.OfficialPack</AssemblyName>
+    <RootNamespace>VocalB1.Plugin.OfficialPack</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\VocalB1.Core\VocalB1.Core.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+    <ProjectReference Include="..\..\src\VocalB1.PluginSdk\VocalB1.PluginSdk.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="plugin.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <Target Name="DeployToPluginsFolder" AfterTargets="Build">
+    <PropertyGroup>
+      <PluginDest>$(MSBuildProjectDirectory)\..\..\..\plugins\official\VocalB1.Plugin.OfficialPack\</PluginDest>
+    </PropertyGroup>
+    <MakeDir Directories="$(PluginDest)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(PluginDest)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\plugin.json" DestinationFolder="$(PluginDest)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

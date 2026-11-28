@@ -41,6 +41,9 @@ public sealed class SingerDocument : IDatablock
     /// </summary>
     public ParameterNodeGraph Graph { get; set; } = new();
 
+    /// <summary>Optional audio effect plugins applied to this singer's synthesized WAV.</summary>
+    public List<AudioEffectSlot> Effects { get; set; } = [];
+
     public SingerDocument Clone() => new()
     {
         Id = Id,
@@ -53,5 +56,6 @@ public sealed class SingerDocument : IDatablock
         MixGain = MixGain,
         Spatial = Spatial.Clone(),
         Graph = Graph.Clone(),
+        Effects = Effects.Select(e => e.Clone()).ToList(),
     };
 }

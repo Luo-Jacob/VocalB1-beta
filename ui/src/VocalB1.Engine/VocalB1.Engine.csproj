@@ -4,10 +4,19 @@
     <ProjectReference Include="..\VocalB1.Core\VocalB1.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\..\..\native\bin\win-x64\vocalb1_native.dll"
+          Link="vocalb1_native.dll"
+          Condition="Exists('..\..\..\native\bin\win-x64\vocalb1_native.dll')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
 </Project>

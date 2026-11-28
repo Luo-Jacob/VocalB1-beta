@@ -44,6 +44,12 @@ public sealed class ProjectDocument
     /// <summary>Singers; the synthesizer is invoked once per singer.</summary>
     public List<SingerDocument> Singers { get; set; } = [];
 
+    /// <summary>Optional virtual instrument tracks rendered by instrument plugins and mixed with singers.</summary>
+    public List<InstrumentTrackDocument> InstrumentTracks { get; set; } = [];
+
+    /// <summary>Optional master-bus audio effect slots applied after mixing tracks.</summary>
+    public List<AudioEffectSlot> MasterEffects { get; set; } = [];
+
     /// <summary>
     /// Project-wide BGM (backing track) WAV. Always plays at its original speed.
     /// </summary>
@@ -59,9 +65,17 @@ public sealed class ProjectDocument
     [JsonIgnore]
     public bool IsLegacyReadOnly { get; set; }
 
-    /// <summary>Total project length in beats, taken as the maximum across all lyrics.</summary>
+    /// <summary>Total project length in beats, taken as the maximum across all lyrics and enabled instrument tracks.</summary>
     [JsonIgnore]
-    public double TotalBeats => Lyrics.Count == 0 ? 0 : Lyrics.Max(l => l.TotalBeats);
+    public double TotalBeats
+    {
+        get
+        {
+            var lyricMax = Lyrics.Count == 0 ? 0 : Lyrics.Max(l => l.TotalBeats);
+            var instrumentMax = InstrumentTracks.Where(t => t.Enabled).Select(t => t.TotalBeats).DefaultIfEmpty(0).Max();
+            return Math.Max(lyricMax, instrumentMax);
+        }
+    }
 
     public LyricDocument? FindLyric(string? id) =>
         id is null ? null : Lyrics.FirstOrDefault(l => l.Id == id);
@@ -135,5 +149,7 @@ public sealed class ProjectDocument
         Lyrics = Lyrics.Select(l => l.Clone()).ToList(),
         ParameterSets = ParameterSets.Select(p => p.Clone()).ToList(),
         Singers = Singers.Select(s => s.Clone()).ToList(),
+        InstrumentTracks = InstrumentTracks.Select(t => t.Clone()).ToList(),
+        MasterEffects = MasterEffects.Select(e => e.Clone()).ToList(),
     };
 }

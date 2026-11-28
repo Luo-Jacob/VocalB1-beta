@@ -65,7 +65,9 @@ public sealed class SingerRenderPlan
     /// Evaluates one singer. Every failure is raised with the exact class and stage; nothing is skipped.
     /// </summary>
     public static SingerRenderPlan Build(ProjectDocument project, SingerDocument singer,
-        int singerIndex, int singerCount)
+        int singerIndex, int singerCount,
+        IPluginNodeRuntime? pluginNodeRuntime = null,
+        IList<string>? warnings = null)
     {
         return StageGuard.Run(nameof(SingerRenderPlan), "build", () =>
         {
@@ -128,6 +130,12 @@ public sealed class SingerRenderPlan
 
             var formantTargets = new double[frameCount, 7];
             var unitBySegment = BuildUnitMap(lyric, segments);
+            var seenWarnings = new HashSet<string>(StringComparer.Ordinal);
+            void CollectWarning(string message)
+            {
+                if (warnings is not null && seenWarnings.Add(message))
+                    warnings.Add(message);
+            }
 
             for (var frame = 0; frame < frameCount; frame++)
             {
@@ -162,14 +170,18 @@ public sealed class SingerRenderPlan
                     BaseValue(key, formants, unit, plan.FormantProfile, parameters);
 
                 var sharedOutputs = new NodeGraphEvaluator(parameters.Graph, globals,
-                        plan.FormantProfile, ResolveBase)
+                        plan.FormantProfile, ResolveBase,
+                        pluginNodeRuntime: pluginNodeRuntime,
+                        onWarning: CollectWarning)
                     .EvaluateOutputs();
 
                 var overlaid = new NodeGraphEvaluator(singer.Graph, globals,
                         plan.FormantProfile, ResolveBase,
                         key => sharedOutputs.TryGetValue(key, out var sharedValue)
                             ? sharedValue
-                            : ResolveBase(key))
+                            : ResolveBase(key),
+                        pluginNodeRuntime: pluginNodeRuntime,
+                        onWarning: CollectWarning)
                     .EvaluateOutputs();
 
                 foreach (var definition in ParameterKeys.All)

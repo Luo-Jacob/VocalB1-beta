@@ -3,7 +3,11 @@ using System.Text;
 using VocalB1.App;
 using VocalB1.App.ViewModels;
 using VocalB1.Core.Dictionaries;
+using VocalB1.Core.Models;
+using VocalB1.Core.Serialization;
 using VocalB1.Engine.Audio;
+using VocalB1.PluginHost;
+using VocalB1.PluginSdk;
 
 namespace VocalB1.StartupTest;
 
@@ -35,6 +39,16 @@ internal static class Program
                 failures++;
             }
         }
+
+        var testPluginState = Path.Combine(Path.GetTempPath(), "VocalB1StartupTest", "plugins-state.json");
+        if (File.Exists(testPluginState))
+            File.Delete(testPluginState);
+        Environment.SetEnvironmentVariable("VOCALB1_PLUGIN_STATE_PATH", testPluginState);
+
+        var testUiPrefs = Path.Combine(Path.GetTempPath(), "VocalB1StartupTest", "ui-preferences.json");
+        if (File.Exists(testUiPrefs))
+            File.Delete(testUiPrefs);
+        Environment.SetEnvironmentVariable("VOCALB1_UI_PREFS_PATH", testUiPrefs);
 
         var app = new VocalB1.App.App();
         app.InitializeComponent();
@@ -260,6 +274,133 @@ internal static class Program
                 return dictionary.Entries.Count >= 500
                     && tokens.Count == 11
                     && tokens.All(t => t.Part is null || t.Part.Audio!.StartsWith('_'));
+            });
+
+            Check("插件：官方 VB.NET 插件已扫描并加载", () =>
+                viewModel!.LoadedPlugins.Any(p =>
+                    p.Id == "vocalb1.official.pack"
+                    && p.Enabled
+                    && p.Entry.IsLoaded
+                    && p.Entry.Origin == PluginOrigin.Official));
+
+            Check("插件：节点图官方颤音节点可添加并求值", () =>
+            {
+                var choice = viewModel!.AvailablePluginNodes.FirstOrDefault(n =>
+                    n.Item.Descriptor.NodeTypeId == "official.vibrato_lfo");
+                if (choice is null)
+                    return false;
+                viewModel.SelectedPluginNodeChoice = choice;
+                viewModel.AddPluginNodeCommand.Execute(null);
+                var pluginNode = viewModel.SelectedNode;
+                if (pluginNode is null || pluginNode.Kind != NodeKind.PluginNode)
+                    return false;
+
+                var testGraph = new ParameterNodeGraph();
+                var pNode = testGraph.AddPluginNode(pluginNode.PluginId, pluginNode.PluginNodeTypeId, 0, 0);
+                var summary = testGraph.Add(NodeKind.BreathParameters, 200, 0);
+                var outNode = testGraph.Add(NodeKind.ParameterOutput, 400, 0);
+                testGraph.Connect(pNode.Id, 0, summary.Id, 3);
+                testGraph.Connect(summary.Id, 0, outNode.Id, ParameterNodeGraph.BreathSocket);
+                var values = new NodeGraphEvaluator(
+                    testGraph,
+                    new FrameGlobals(0.05, 1.5, 0.5, 440, 9, "a", "あ", 0, 1, 10),
+                    VoicebankFormantProfile.Load(null),
+                    k => ParameterKeys.Get(k).Default).EvaluateOutputs();
+                return values.TryGetValue("breathGain", out var val) && Math.Abs(val) > 1.0;
+            });
+
+            Check("插件：官方虚拟乐器可添加音符并渲染立体声", () =>
+            {
+                viewModel!.AddInstrumentTrackCommand.Execute(null);
+                var track = viewModel.SelectedInstrumentTrack;
+                if (track is null || viewModel.ActiveInstrumentEditor is null)
+                    return false;
+                var instPlugin = PluginNodeRegistry.Current as PluginManager;
+                var plugin = instPlugin?.FindInstrumentPlugin(track.Model.PluginId);
+                if (plugin is null)
+                    return false;
+                var rendered = plugin.RenderNotes(track.Model.InstrumentId, track.Model.Notes, 120, 8000, 2.0, track.Model.ConfigJson);
+                return rendered.Left.Length > 0 && rendered.Left.Max(Math.Abs) > 0.01;
+            });
+
+            Check("插件：官方扩展 UI 视图已注入工作区", () =>
+                viewModel!.PluginWorkspaceViews.Any(v => v.Item.Descriptor.Id == "mixer_console" && v.Content is not null));
+
+            Check("插件：打开含缺失插件的工程保留数据并记录警告", () =>
+            {
+                var doc = new ProjectDocument { Name = "缺失测试" };
+                var l = new LyricDocument { Name = "L1" };
+                var p = new ParameterSet { Name = "P1" };
+                p.Graph.AddPluginNode("nonexistent.community.plugin", "custom.x", 50, 50);
+                doc.Lyrics.Add(l);
+                doc.ParameterSets.Add(p);
+                doc.Singers.Add(new SingerDocument { Name = "S1", LyricId = l.Id, ParameterSetId = p.Id });
+                var json = ProjectJson.Serialize(doc);
+                var tmp = Path.Combine(bank, "missing_plugin.vbp");
+                File.WriteAllText(tmp, json);
+                viewModel!.OpenProjectFromPath(tmp);
+                return viewModel.ActiveGraph!.Nodes.Any(n => n.Kind == NodeKind.PluginNode && n.PluginId == "nonexistent.community.plugin")
+                    && viewModel.Logs.Any(log => log.IsWarning && log.Message.Contains("nonexistent.community.plugin"));
+            });
+
+            Check("界面：无边框自定义标题栏已启用且顶部无白边", () =>
+                window!.WindowStyle == System.Windows.WindowStyle.None
+                && System.Windows.Shell.WindowChrome.GetWindowChrome(window!) is not null
+                && window!.FindName("WindowRootBorder") is System.Windows.Controls.Border);
+
+            Check("界面：底部频谱动态控件已接入并绑定状态栏", () =>
+                window!.FindName("StatusSpectrumView") is VocalB1.App.Controls.AudioSpectrumView);
+
+            Check("引擎：默认原生 C11 后端且可无错切换至 Python 后端再切回", () =>
+            {
+                var orig = viewModel!.SelectedEngineBackend;
+                if (orig is null || orig.Backend != VocalB1.Core.Configuration.EngineBackend.NativeC)
+                    return false;
+                var settingsPath = Path.Combine(VocalB1.Core.Configuration.EngineOptions.Discover().RepositoryRoot, "ui", "engine.settings.json");
+                var hadSettings = File.Exists(settingsPath);
+                var infoNative = viewModel.EngineInfo;
+                var pyOption = viewModel.EngineBackends.FirstOrDefault(b => b.Backend == VocalB1.Core.Configuration.EngineBackend.Python);
+                if (pyOption is null)
+                    return false;
+                viewModel.SelectedEngineBackend = pyOption;
+                var infoPy = viewModel.EngineInfo;
+                viewModel.SelectedEngineBackend = orig;
+                if (!hadSettings && File.Exists(settingsPath))
+                    File.Delete(settingsPath);
+                return infoNative.Contains("C11", StringComparison.OrdinalIgnoreCase)
+                    && infoPy.Contains("vocal_bridge.py", StringComparison.OrdinalIgnoreCase);
+            });
+
+            Check("个性化：强调色预设切换实时生效", () =>
+            {
+                viewModel!.SetAccentPresetCommand.Execute("CyberViolet");
+                var violet = app.Resources["DataColor"]?.ToString();
+                viewModel.SetCustomAccentHexCommand.Execute("#34D399");
+                var custom = app.Resources["DataColor"]?.ToString();
+                viewModel.SetAccentPresetCommand.Execute("IceBlue");
+                var blue = app.Resources["DataColor"]?.ToString();
+                viewModel.SetThemeModeCommand.Execute("System");
+                viewModel.SetCardCornerRadiusCommand.Execute("12");
+                viewModel.SetUiScaleCommand.Execute("1.0");
+                return violet != blue && custom != blue && !string.IsNullOrEmpty(custom);
+            });
+
+            Check("布局：工作区预设（专注/沉浸/标准）与侧栏折叠正常", () =>
+            {
+                viewModel!.ApplyLayoutPresetCommand.Execute("Focus");
+                var focusOk = viewModel.ShowLeftPanel && !viewModel.ShowRightPanel;
+                viewModel.ApplyLayoutPresetCommand.Execute("Zen");
+                var zenOk = !viewModel.ShowLeftPanel && !viewModel.ShowRightPanel;
+                viewModel.ApplyLayoutPresetCommand.Execute("Standard");
+                var stdOk = viewModel.ShowLeftPanel && viewModel.ShowRightPanel;
+                return focusOk && zenOk && stdOk;
+            });
+
+            Check("界面：外观与布局个性化设置窗口支持无边框 WindowChrome", () =>
+            {
+                var dlg = new AppearanceSettingsWindow { DataContext = viewModel };
+                return dlg.WindowStyle == System.Windows.WindowStyle.None
+                    && System.Windows.Shell.WindowChrome.GetWindowChrome(dlg) is not null;
             });
 
             app.Shutdown(failures == 0 ? 0 : 1);

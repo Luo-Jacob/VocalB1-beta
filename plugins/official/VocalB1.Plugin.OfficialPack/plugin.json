@@ -1,0 +1,20 @@
+{
+  "id": "vocalb1.official.pack",
+  "name": "VocalB1 官方扩展工具包 (VB.NET)",
+  "version": "1.0.0",
+  "author": "VocalB1 Official",
+  "description": "使用 VB.NET 编写的官方综合插件包：包含音高移调/节拍对齐、颤音 LFO 节点、立体声延迟效果器、电钢合成器、统计工具窗及混合控制台扩展视图。",
+  "origin": "Official",
+  "entryAssembly": "VocalB1.Plugin.OfficialPack.dll",
+  "entryType": "VocalB1.Plugin.OfficialPack.OfficialPackPlugin",
+  "minHostVersion": "2.1.0",
+  "capabilities": [
+    "ScoreProcessor",
+    "CustomNode",
+    "AudioEffect",
+    "VirtualInstrument",
+    "ToolWindow",
+    "WorkspaceView",
+    "ImportExport"
+  ]
+}

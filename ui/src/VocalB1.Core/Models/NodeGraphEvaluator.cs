@@ -29,6 +29,9 @@ public sealed class NodeGraphEvaluator
     private readonly VoicebankFormantProfile _vowels;
     private readonly Func<string, double> _resolveBase;
     private readonly Func<string, double> _resolveOutputFallback;
+    private readonly IPluginNodeRuntime? _pluginNodeRuntime;
+    private readonly Action<string>? _onWarning;
+    private readonly HashSet<string> _warnedNodes = new(StringComparer.Ordinal);
     private readonly Dictionary<(string Node, int Socket), double> _cache = new();
     private readonly HashSet<(string Node, int Socket)> _visiting = new();
 
@@ -42,13 +45,17 @@ public sealed class NodeGraphEvaluator
         FrameGlobals globals,
         VoicebankFormantProfile vowels,
         Func<string, double> resolveBase,
-        Func<string, double>? resolveOutputFallback = null)
+        Func<string, double>? resolveOutputFallback = null,
+        IPluginNodeRuntime? pluginNodeRuntime = null,
+        Action<string>? onWarning = null)
     {
         _graph = graph;
         _globals = globals;
         _vowels = vowels;
         _resolveBase = resolveBase;
         _resolveOutputFallback = resolveOutputFallback ?? resolveBase;
+        _pluginNodeRuntime = pluginNodeRuntime ?? PluginNodeRegistry.Current;
+        _onWarning = onWarning;
     }
 
     /// <summary>
@@ -147,7 +154,7 @@ public sealed class NodeGraphEvaluator
     {
         if (node.Muted)
         {
-            var sockets = NodeCatalog.Get(node.Kind).Inputs;
+            var sockets = node.ResolveDefinition().Inputs;
             return socket == 0 && sockets.Length > 0 && sockets[0].Type == SocketType.Scalar
                 ? Input(node, 0)
                 : 0;
@@ -275,10 +282,39 @@ public sealed class NodeGraphEvaluator
                 return Math.Abs(divisor) < 1e-12 ? Input(node, 0) : Input(node, 0) / divisor;
             }
 
+            case NodeKind.PluginNode:
+                return EvaluatePluginNode(node, socket);
+
             default:
                 throw new StageException(nameof(NodeGraphEvaluator), "compute",
                     $"未知节点类型：{node.Kind}");
         }
+    }
+
+    private double EvaluatePluginNode(ParameterNode node, int socket)
+    {
+        var def = node.ResolveDefinition();
+        var inputs = new double[def.Inputs.Length];
+        for (var i = 0; i < inputs.Length; i++)
+            inputs[i] = Input(node, i);
+
+        if (_pluginNodeRuntime is not null
+            && _pluginNodeRuntime.TryEvaluate(node, socket, _globals, inputs, out var value, out var warning))
+        {
+            if (!string.IsNullOrWhiteSpace(warning) && _warnedNodes.Add(node.Id))
+                _onWarning?.Invoke(warning);
+            if (!double.IsFinite(value))
+                throw new StageException(nameof(NodeGraphEvaluator), $"plugin:{node.PluginId}/{node.PluginNodeTypeId}",
+                    $"插件节点「{node.DisplayTitle}」输出了非有限值（{value}）。");
+            return value;
+        }
+
+        if (_warnedNodes.Add(node.Id))
+        {
+            _onWarning?.Invoke(
+                $"插件节点「{node.PluginId}/{node.PluginNodeTypeId}」未安装或已禁用，已保留连接并按直通处理。");
+        }
+        return inputs.Length > 0 ? inputs[0] : 0.0;
     }
 
     private double Vowel(ParameterNode node)

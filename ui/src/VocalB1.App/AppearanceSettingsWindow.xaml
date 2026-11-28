@@ -1,0 +1,148 @@
+<Window x:Class="AppearanceSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="外观与布局设置"
+        Width="560" Height="600"
+        MinWidth="480" MinHeight="460"
+        WindowStyle="None"
+        AllowsTransparency="False"
+        ResizeMode="CanResize"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource BgBrush}"
+        FontFamily="Microsoft YaHei UI, Segoe UI">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="38"
+                      ResizeBorderThickness="4"
+                      GlassFrameThickness="0"
+                      CornerRadius="0"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <Border x:Name="AppearanceWindowRoot"
+            Background="{DynamicResource BgBrush}"
+            BorderBrush="{DynamicResource BorderBrush}"
+            BorderThickness="1">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="38" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Custom frameless title bar -->
+            <Border Grid.Row="0" Background="{DynamicResource PanelBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="14,0,0,0">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Style="{StaticResource HollowIconPath}" Data="{StaticResource IconPalette}" Margin="0,0,8,0" />
+                        <TextBlock Text="外观与布局个性化设置" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button Style="{StaticResource CaptionCloseButton}" ToolTip="关闭"
+                            HorizontalAlignment="Right" VerticalAlignment="Stretch"
+                            WindowChrome.IsHitTestVisibleInChrome="True"
+                            Click="OnCloseClick">
+                        <Path Style="{StaticResource HollowIconPath}" Width="11" Height="11" Data="{StaticResource IconClose}" />
+                    </Button>
+                </Grid>
+            </Border>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="18,14,18,16">
+                    <!-- 1. Theme Mode (System / Dark / Light) -->
+                    <TextBlock Text="主题模式（默认跟随系统）" Style="{StaticResource SectionTitle}" />
+                    <Border Style="{StaticResource DawCard}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <WrapPanel Margin="0,0,0,6">
+                                <Button Content="跟随系统 (默认)" Command="{Binding SetThemeModeCommand}" CommandParameter="System" Margin="0,0,6,6" />
+                                <Button Content="深邃曜石暗" Command="{Binding SetThemeModeCommand}" CommandParameter="Dark" Margin="0,0,6,6" />
+                                <Button Content="护眼冷灰浅" Command="{Binding SetThemeModeCommand}" CommandParameter="Light" Margin="0,0,0,6" />
+                            </WrapPanel>
+                            <TextBlock Text="{Binding CurrentThemeModeLabel}" FontSize="11" Foreground="{DynamicResource DataBrush}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 2. Accent Preset + 8 Swatches + Custom Hex -->
+                    <TextBlock Text="强调色预设与自定义色值" Style="{StaticResource SectionTitle}" />
+                    <Border Style="{StaticResource DawCard}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <WrapPanel Margin="0,0,0,8">
+                                <Button Content="冰蓝深空" Command="{Binding SetAccentPresetCommand}" CommandParameter="IceBlue" Margin="0,0,6,6" />
+                                <Button Content="青紫赛博" Command="{Binding SetAccentPresetCommand}" CommandParameter="CyberViolet" Margin="0,0,6,6" />
+                                <Button Content="暖琥珀" Command="{Binding SetAccentPresetCommand}" CommandParameter="StudioAmber" Margin="0,0,6,6" />
+                                <Button Content="极简石墨" Command="{Binding SetAccentPresetCommand}" CommandParameter="Graphite" Margin="0,0,0,6" />
+                            </WrapPanel>
+                            <TextBlock Text="快速色板点选" FontSize="11" Foreground="{DynamicResource DimBrush}" Margin="0,0,0,6" />
+                            <WrapPanel Margin="0,0,0,10">
+                                <Button Width="26" Height="26" Padding="0" Margin="0,0,6,0" Background="#58A6FF" ToolTip="#58A6FF 冰海蓝" Command="{Binding SetCustomAccentHexCommand}" CommandParameter="#58A6FF" />
+                                <Button Width="26" Height="26" Padding="0" Margin="0,0,6,0" Background="#A855F7" ToolTip="#A855F7 霓虹紫" Command="{Binding SetCustomAccentHexCommand}" CommandParameter="#A855F7" />
+                                <Button Width="26" Height="26" Padding="0" Margin="0,0,6,0" Background="#F59E0B" ToolTip="#F59E0B 暖琥珀" Command="{Binding SetCustomAccentHexCommand}" CommandParameter="#F59E0B" />
+                                <Button Width="26" Height="26" Padding="0" Margin="0,0,6,0" Background="#F472B6" ToolTip="#F472B6 樱花粉" Command="{Binding SetCustomAccentHexCommand}" CommandParameter="#F472B6" />
+                                <Button Width="26" Height="26" Padding="0" Margin="0,0,6,0" Background="#34D399" ToolTip="#34D399 翡翠绿" Command="{Binding SetCustomAccentHexCommand}" CommandParameter="#34D399" />
+                                <Button Width="26" Height="26" Padding="0" Margin="0,0,6,0" Background="#22D3EE" ToolTip="#22D3EE 湖水青" Command="{Binding SetCustomAccentHexCommand}" CommandParameter="#22D3EE" />
+                                <Button Width="26" Height="26" Padding="0" Margin="0,0,6,0" Background="#FB7185" ToolTip="#FB7185 珊瑚红" Command="{Binding SetCustomAccentHexCommand}" CommandParameter="#FB7185" />
+                                <Button Width="26" Height="26" Padding="0" Margin="0,0,0,0" Background="#94A3B8" ToolTip="#94A3B8 石墨银" Command="{Binding SetCustomAccentHexCommand}" CommandParameter="#94A3B8" />
+                            </WrapPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                <TextBlock Text="自定义 Hex" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <TextBox Width="110" Text="{Binding CustomAccentHexInput, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="输入 #RRGGBB 例如 #38BDF8" />
+                                <Button Content="应用色值" Margin="6,0,0,0"
+                                        Command="{Binding SetCustomAccentHexCommand}"
+                                        CommandParameter="{Binding CustomAccentHexInput}" />
+                            </StackPanel>
+                            <TextBlock Text="{Binding CurrentAccentLabel}" FontSize="11" Foreground="{DynamicResource DataBrush}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 3. Backdrop, Corner Radius, Scale & Motion -->
+                    <TextBlock Text="窗口材质、圆角、缩放与动效" Style="{StaticResource SectionTitle}" />
+                    <Border Style="{StaticResource DawCard}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <WrapPanel Margin="0,0,0,6">
+                                <Button Content="Mica Alt" Command="{Binding SetBackdropModeCommand}" CommandParameter="MicaAlt" Margin="0,0,6,6" />
+                                <Button Content="Acrylic" Command="{Binding SetBackdropModeCommand}" CommandParameter="Acrylic" Margin="0,0,6,6" />
+                                <Button Content="纯色" Command="{Binding SetBackdropModeCommand}" CommandParameter="Solid" Margin="0,0,12,6" />
+                                <TextBlock Text="{Binding CurrentBackdropLabel}" FontSize="11" Foreground="{DynamicResource DataBrush}" VerticalAlignment="Center" />
+                            </WrapPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,4,0,8">
+                                <TextBlock Text="卡片圆角：" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                <Button Content="直角 4px" Command="{Binding SetCardCornerRadiusCommand}" CommandParameter="4" />
+                                <Button Content="标准 8px" Command="{Binding SetCardCornerRadiusCommand}" CommandParameter="8" />
+                                <Button Content="圆润 12px" Command="{Binding SetCardCornerRadiusCommand}" CommandParameter="12" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                <TextBlock Text="界面缩放：" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                <Button Content="紧凑 90%" Command="{Binding SetUiScaleCommand}" CommandParameter="0.9" />
+                                <Button Content="标准 100%" Command="{Binding SetUiScaleCommand}" CommandParameter="1.0" />
+                                <Button Content="舒适 110%" Command="{Binding SetUiScaleCommand}" CommandParameter="1.1" />
+                            </StackPanel>
+                            <CheckBox Content="启用界面微交互、转场动画与音频频谱律动"
+                                      IsChecked="{Binding MotionEnabled}" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 4. Workspace Layout -->
+                    <TextBlock Text="工作区布局与侧栏管理" Style="{StaticResource SectionTitle}" />
+                    <Border Style="{StaticResource DawCard}" Margin="0,0,0,14">
+                        <StackPanel>
+                            <WrapPanel Margin="0,0,0,10">
+                                <Button Content="标准工作台 (三栏)" Command="{Binding ApplyLayoutPresetCommand}" CommandParameter="Standard" Margin="0,0,6,6" />
+                                <Button Content="专注编曲 (隐藏日志)" Command="{Binding ApplyLayoutPresetCommand}" CommandParameter="Focus" Margin="0,0,6,6" />
+                                <Button Content="沉浸编辑 (全屏卷帘)" Command="{Binding ApplyLayoutPresetCommand}" CommandParameter="Zen" Margin="0,0,0,6" />
+                            </WrapPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <CheckBox Content="显示左侧对象库栏" IsChecked="{Binding ShowLeftPanel}" Margin="0,0,18,0" />
+                                <CheckBox Content="显示右侧日志面板" IsChecked="{Binding ShowRightPanel}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <DockPanel>
+                        <Button Content="恢复默认外观与布局" Command="{Binding ResetAppearanceCommand}" DockPanel.Dock="Left" />
+                        <Button Content="完成" Style="{StaticResource PrimaryButton}" Click="OnCloseClick"
+                                HorizontalAlignment="Right" Margin="0" />
+                    </DockPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </Border>
+</Window>

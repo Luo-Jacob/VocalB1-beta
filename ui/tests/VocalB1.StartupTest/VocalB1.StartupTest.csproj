@@ -11,7 +11,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\VocalB1.App\VocalB1.App.csproj" />
+    <ProjectReference Include="..\..\src\VocalB1.App\VocalB1.App.vbproj" />
+    <ProjectReference Include="..\..\src\VocalB1.PluginHost\VocalB1.PluginHost.csproj" />
+    <ProjectReference Include="..\..\src\VocalB1.PluginSdk\VocalB1.PluginSdk.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\VocalB1.Core\VocalB1.Core.csproj" />
+    <ProjectReference Include="..\VocalB1.Engine\VocalB1.Engine.csproj" />
+    <ProjectReference Include="..\VocalB1.PluginSdk\VocalB1.PluginSdk.csproj" />
+    <ProjectReference Include="..\VocalB1.PluginHost\VocalB1.PluginHost.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="..\..\..\VocalB1_Version_1.0.ico" Link="Assets\VocalB1.ico" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <AssemblyName>VocalB1</AssemblyName>
+    <ApplicationIcon>..\..\..\VocalB1_Version_1.0.ico</ApplicationIcon>
+    <RootNamespace>VocalB1.App</RootNamespace>
+    <MyType>Empty</MyType>
+    <Product>VocalB1 Studio</Product>
+    <Company>VocalB1</Company>
+    <Description>VocalB1 Singing Synthesizer Studio</Description>
+    <Version>2.1.2</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Page Remove="App.xaml" />
+    <ApplicationDefinition Include="App.xaml" />
+  </ItemGroup>
+
+  <Target Name="CreateDesktopShortcut"
+          AfterTargets="Build"
+          Condition="'$(OS)' == 'Windows_NT' and '$(DesignTimeBuild)' != 'true' and '$(CreateDesktopShortcutOnBuild)' != 'false' and Exists('$(TargetDir)$(AssemblyName).exe')">
+    <PropertyGroup>
+      <_RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..\..'))</_RepoRoot>
+      <_ShortcutScript>$(_RepoRoot)\scripts\create-desktop-shortcut.ps1</_ShortcutScript>
+      <_ShortcutIcon>$(_RepoRoot)\VocalB1_Version_1.0.ico</_ShortcutIcon>
+    </PropertyGroup>
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(_ShortcutScript)&quot; -TargetExe &quot;$(TargetDir)$(AssemblyName).exe&quot; -WorkingDirectory &quot;$(_RepoRoot)&quot; -IconPath &quot;$(_ShortcutIcon)&quot;"
+          Condition="Exists('$(_ShortcutScript)')"
+          ContinueOnError="WarnAndContinue" />
+  </Target>
+
+</Project>

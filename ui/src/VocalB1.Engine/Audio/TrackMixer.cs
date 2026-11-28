@@ -1,9 +1,10 @@
+using VocalB1.Engine.Native;
+
 namespace VocalB1.Engine.Audio;
 
 /// <summary>
 /// Sums the rendered WAVs of several tracks into one PCM stereo WAV (16 or 24 bit).
-/// All tracks share the project timeline, so the files are aligned at frame 0; shorter tracks are
-/// padded with silence, and a track rendered at another sample rate is resampled linearly.
+/// Uses native C11 mixing when <c>vocalb1_native.dll</c> is present and falls back to managed mixing otherwise.
 /// </summary>
 public static class TrackMixer
 {
@@ -31,6 +32,20 @@ public static class TrackMixer
         var directory = Path.GetDirectoryName(outputPath);
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
+
+        if (NativeEngineInterop.IsAvailable && totalFrames > 0 && totalFrames <= int.MaxValue)
+        {
+            var lefts = inputs.Select(i => i.Pcm.Left).ToList();
+            var rights = inputs.Select(i => i.Pcm.Right).ToList();
+            var ratios = inputs.Select(i => i.Ratio).ToArray();
+            var outLeft = new double[(int)totalFrames];
+            var outRight = new double[(int)totalFrames];
+            if (NativeEngineInterop.MixStereoBuffers(lefts, rights, ratios, outLeft, outRight)
+                && NativeEngineInterop.WriteWavStereo(outputPath, outLeft, outRight, (int)totalFrames, sampleRate, bitDepth) == 0)
+            {
+                return outputPath;
+            }
+        }
 
         var bytesPerFrame = BgmMixer.BytesPerFrame(bitDepth);
         using var output = File.Create(outputPath);

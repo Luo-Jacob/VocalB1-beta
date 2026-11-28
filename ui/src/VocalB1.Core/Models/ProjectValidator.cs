@@ -16,7 +16,13 @@ public sealed record ProjectIssue(ProjectIssueSeverity Severity, string Message,
 /// </summary>
 public static class ProjectValidator
 {
-    public static IReadOnlyList<ProjectIssue> Validate(ProjectDocument project, bool checkAudioFiles = true)
+    public static IReadOnlyList<ProjectIssue> Validate(ProjectDocument project, bool checkAudioFiles = true) =>
+        Validate(project, checkAudioFiles, null);
+
+    public static IReadOnlyList<ProjectIssue> Validate(
+        ProjectDocument project,
+        bool checkAudioFiles,
+        Func<string, bool>? isPluginAvailable)
     {
         var issues = new List<ProjectIssue>();
 
@@ -26,8 +32,9 @@ public static class ProjectValidator
             issues.Add(new ProjectIssue(ProjectIssueSeverity.Error, "拍型必须为正整数。"));
 
         var enabled = project.Singers.Where(s => s.Enabled).ToList();
-        if (enabled.Count == 0)
-            issues.Add(new ProjectIssue(ProjectIssueSeverity.Error, "至少需要 1 个启用的歌手才能渲染。"));
+        var enabledInstruments = project.InstrumentTracks.Where(t => t.Enabled).ToList();
+        if (enabled.Count == 0 && enabledInstruments.Count == 0)
+            issues.Add(new ProjectIssue(ProjectIssueSeverity.Error, "至少需要 1 个启用的歌手或乐器轨才能渲染。"));
 
         var claimedLyrics = new HashSet<string>(StringComparer.Ordinal);
         foreach (var singer in enabled)
@@ -60,7 +67,48 @@ public static class ProjectValidator
             issues.Add(new ProjectIssue(ProjectIssueSeverity.Warning,
                 $"{orphans.Count} 个孤立数据块（0 用户且无伪用户）：{string.Join("、", orphans.Take(5))}"));
 
+        if (isPluginAvailable is not null)
+            ValidatePluginReferences(project, isPluginAvailable, issues);
+
         return issues;
+    }
+
+    private static void ValidatePluginReferences(
+        ProjectDocument project,
+        Func<string, bool> isPluginAvailable,
+        List<ProjectIssue> issues)
+    {
+        var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void WarnMissing(string pluginId, string context)
+        {
+            if (string.IsNullOrWhiteSpace(pluginId) || isPluginAvailable(pluginId))
+                return;
+            var key = $"{pluginId}|{context}";
+            if (reported.Add(key))
+                issues.Add(new ProjectIssue(ProjectIssueSeverity.Warning,
+                    $"{context}引用的插件「{pluginId}」未安装或已禁用，已保留数据并将在渲染时跳过/直通。"));
+        }
+
+        foreach (var param in project.ParameterSets)
+        {
+            foreach (var node in param.Graph.Nodes.Where(n => n.Kind == NodeKind.PluginNode))
+                WarnMissing(node.PluginId, $"参数「{param.Name}」节点「{node.PluginNodeTypeId}」");
+        }
+
+        foreach (var singer in project.Singers)
+        {
+            foreach (var node in singer.Graph.Nodes.Where(n => n.Kind == NodeKind.PluginNode))
+                WarnMissing(node.PluginId, $"歌手「{singer.Name}」节点「{node.PluginNodeTypeId}」");
+            foreach (var effect in singer.Effects.Where(e => e.Enabled))
+                WarnMissing(effect.PluginId, $"歌手「{singer.Name}」效果「{effect.DisplayName}」");
+        }
+
+        foreach (var track in project.InstrumentTracks.Where(t => t.Enabled))
+            WarnMissing(track.PluginId, $"乐器轨「{track.Name}」");
+
+        foreach (var effect in project.MasterEffects.Where(e => e.Enabled))
+            WarnMissing(effect.PluginId, $"总轨效果「{effect.DisplayName}」");
     }
 
     private static void ValidateLyric(LyricDocument lyric, string singerName,
