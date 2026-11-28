@@ -518,6 +518,18 @@ Public NotInheritable Class OfficialPackPlugin
     Public Function GetExportFormats() As IReadOnlyList(Of FileFormatDescriptor) Implements IProjectExporterPlugin.GetExportFormats
         Return New List(Of FileFormatDescriptor) From {
             New FileFormatDescriptor With {
+                .Id = "ust",
+                .Name = "UTAU 工程文件 (*.ust)",
+                .Extension = ".ust",
+                .Filter = "UTAU 工程文件 (*.ust)|*.ust"
+            },
+            New FileFormatDescriptor With {
+                .Id = "midi",
+                .Name = "标准 MIDI 文件 (*.mid)",
+                .Extension = ".mid",
+                .Filter = "标准 MIDI 文件 (*.mid)|*.mid"
+            },
+            New FileFormatDescriptor With {
                 .Id = "vbn_notes",
                 .Name = "VocalB1 音符简表 (*.vbn.json)",
                 .Extension = ".vbn.json",
@@ -528,6 +540,15 @@ Public NotInheritable Class OfficialPackPlugin
 
     Public Sub ExportProject(formatId As String, project As ProjectDocument, filePath As String, host As IPluginHostContext) Implements IProjectExporterPlugin.ExportProject
         If project Is Nothing OrElse String.IsNullOrWhiteSpace(filePath) Then Return
+        Select Case formatId
+            Case "ust"
+                UstMidiInterop.ExportUst(project, filePath)
+                Return
+            Case "midi"
+                UstMidiInterop.ExportMidi(project, filePath)
+                Return
+        End Select
+
         Dim payload = New With {
             .name = project.Name,
             .bpm = project.Bpm,
@@ -547,6 +568,18 @@ Public NotInheritable Class OfficialPackPlugin
     Public Function GetImportFormats() As IReadOnlyList(Of FileFormatDescriptor) Implements IProjectImporterPlugin.GetImportFormats
         Return New List(Of FileFormatDescriptor) From {
             New FileFormatDescriptor With {
+                .Id = "ust",
+                .Name = "UTAU 工程文件 (*.ust)",
+                .Extension = ".ust",
+                .Filter = "UTAU 工程文件 (*.ust)|*.ust"
+            },
+            New FileFormatDescriptor With {
+                .Id = "midi",
+                .Name = "标准 MIDI 文件 (*.mid)",
+                .Extension = ".mid",
+                .Filter = "标准 MIDI 文件 (*.mid)|*.mid"
+            },
+            New FileFormatDescriptor With {
                 .Id = "vbn_notes",
                 .Name = "VocalB1 音符简表 (*.vbn.json)",
                 .Extension = ".vbn.json",
@@ -561,6 +594,13 @@ Public NotInheritable Class OfficialPackPlugin
 
     Public Function ImportLyric(formatId As String, filePath As String, host As IPluginHostContext) As LyricDocument Implements IProjectImporterPlugin.ImportLyric
         If Not File.Exists(filePath) Then Return Nothing
+        Select Case formatId
+            Case "ust"
+                Return UstMidiInterop.ImportUst(filePath)
+            Case "midi"
+                Return UstMidiInterop.ImportMidi(filePath)
+        End Select
+
         Using doc = JsonDocument.Parse(File.ReadAllText(filePath))
             Dim root = doc.RootElement
             Dim lyric = New LyricDocument With {

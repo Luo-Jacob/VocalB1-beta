@@ -188,10 +188,14 @@ public sealed class NativeCEngineClient : IRenderEngine
                                  && breathCurve.Length >= frameCount;
             var frameBreath = hasBreathCurve ? breathCurve! : Enumerable.Repeat(1.0, frameCount).ToArray();
 
+            var segIdx = 0;
+            var segCount = plan.Segments.Count;
             for (var f = 0; f < frameCount; f++)
             {
                 var beat = 1.0 + f / Math.Max(1e-6, plan.FramesPerBeat);
-                var seg = SegmentAt(plan.Segments, beat);
+                while (segIdx + 1 < segCount && plan.Segments[segIdx + 1].BeatStart <= beat + 1e-9)
+                    segIdx++;
+                var seg = segCount > 0 ? plan.Segments[segIdx] : null;
                 var fallback = seg is null ? defaultSegPitch : ParseSemitone(seg.DstPitch);
                 framePitch[f] = PitchAt(plan.PitchLine, beat, fallback);
 
@@ -274,19 +278,6 @@ public sealed class NativeCEngineClient : IRenderEngine
     {
         IsReady = false;
         return ValueTask.CompletedTask;
-    }
-
-    private static VoiceSegment? SegmentAt(IReadOnlyList<VoiceSegment> segments, double beat)
-    {
-        VoiceSegment? found = null;
-        foreach (var s in segments)
-        {
-            if (s.BeatStart <= beat + 1e-9)
-                found = s;
-            else
-                break;
-        }
-        return found ?? segments.FirstOrDefault();
     }
 
     private static double PitchAt(IReadOnlyList<PitchPoint> points, double beat, double fallback)

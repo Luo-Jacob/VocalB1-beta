@@ -1,230 +1,92 @@
-# VocalB1
+# VocalB1-beta
 
 **English** | [中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-Offline lightweight singing synthesizer — lyrics / parameters / singers as managed data-blocks,
-lyric-driven formant targets, no pretraining, UTAU voicebank support.
+Offline lightweight singing synthesizer & Pro DAW Studio — lyrics / parameters / singers as managed data-blocks,
+lyric-driven formant targets, zero pretraining, UTAU voicebank support, **C11/AVX2 native engine**, and **.NET 9 plugin ecosystem**.
 
-VocalB1 decomposes a voice recording into F0 / spectral envelope / breath / excitation, then
-re-synthesizes a song from per-note parameters. **No model training, no GPU, no network** —
-pure signal processing that runs on a 2-core / 2 GB machine.
-
-> Since v3 a project contains exactly three data-block libraries: **lyrics (complete scores),
-> parameters (one node graph per parameter set) and singers (voicebank + lyric reference +
-> parameter reference)**. Lyrics are one-to-one with singers; parameter sets may be shared. Tracks
-> and the chorus stage have been removed. v2 projects open read-only and can still be rendered.
+> Forked from [cc-shortwave/vocalb1-v1](https://github.com/cc-shortwave/vocalb1-v1) and actively evolved under **GNU GPL-3.0** (upstream MIT attribution preserved in [NOTICE.md](NOTICE.md)).
 
 ---
 
-## Features
+## Highlights
 
-- **Three data-block libraries** — reference counts, fake users, orphan purge, external asset I/O
-- **Lyrics own the score** — words/units, segments, pitch line, vowel and F1~F7 formant targets
-- **Node-graph parameters** — a Blender-style canvas per parameter set: number / global / parameter
-  inputs, time curves and gradients, noise, math, map range, mix, split/merge, curve remap, vowel and
-  breath managers, voicebank-data and field-decompose inputs, and the four summary nodes (formant
-  position / gain / bandwidth, breath) that plug into one output node. An unconnected summary keeps
-  the voicebank/lyric default, so a partial graph is always valid
-- **Singer overlay graphs** — a singer owns a second, smaller graph whose unwired outputs inherit the
-  shared parameter set, so a singer can offset a shared timbre without forking the data-block
-- **Per-synthesis-frame evaluation** — time, beat, pitch and vowel feed the graph; formant targets
-  are applied to the spectral envelope every frame; cycles and unknown functions raise a structured
-  `StageException` naming the node
-- **Per-note control** — pitch, beat position, breath level, formant position, decay curve
-- **UTAU 単独音 voicebanks** — 142 basic kana
-- **Dual-mode sample resolution** — phoneme names resolved from the voicebank, or one syllable
-  overrides it with an absolute audio path
-- **Voicebank decomposition** — the engine measures formants, f0 and aperiodicity for every sample
-  in memory (no sidecar file); the vowel manager drives F1~F7 from the singer's own resonances and the
-  measured f0 calibrates the source pitch
-- **Zero pretraining** — no model weights, no dataset, no GPU
-- **Offline** — nothing leaves your machine
-- **Desktop UI** (C# / WPF) plus a plain command-line entry point
-- **Fast enough to iterate** — a 25-second song renders in about 60 seconds
+- **VB.NET Pro DAW Studio (`VocalB1.App`)** — Borderless modern DAW shell with Dark & Light themes, customizable accent/layout appearance, smooth animations, collapsible card-based sidebars, piano roll, formant & spatial X-Y-Z trajectory editors
+- **Dual-Engine Architecture (C11/AVX2 + Python)** — `native/vocalb1_native` provides a fast, zero-Python C11/AVX2 synthesis & WAV analysis DLL (`vocalb1_native.dll`), switchable with the Python DSP backend
+- **Three Data-Block Libraries** — **Lyrics** (complete scores & F1~F7 formant targets), **Parameters** (Blender-style node graph), and **Singers** (voicebank + lyric + parameter + overlay graph), with reference counts, fake users, and orphan purge
+- **Plugin Ecosystem (`VocalB1.PluginSdk`)** — Official (`VocalB1.Plugin.OfficialPack`) and community plugins (`plugins/community/`) supporting score processors, custom parameter nodes, stereo audio effects, virtual instruments, workspace views, and **UTAU `.ust` / Standard MIDI `.mid` / `.vbn.json`** import & export
+- **Zero Pretraining & 100% Offline** — Pure signal processing; no model weights, no GPU, and nothing leaves your machine
+- **UTAU 単独音 Voicebanks** — 142 basic kana with in-memory formant/F0/aperiodicity decomposition
 
 ---
 
-## Layout
+## Repository Layout
 
-```
+```text
 .
-├── VocalB1Synthesizer.py     # synthesis core
-├── VocalDecomposer.py        # audio -> parameters (.npy + .json)
-├── VocalSynthesizer.py       # rebuild speech from parameters
-├── VocalB1.py                # command-line entry
-├── vocal_lib/                # F0 detection, formants, breath, glottal models
-├── ui/                       # Windows desktop UI (C# / WPF)
+├── native/vocalb1_native/    # C11 / AVX2 native DSP & synthesis DLL
+├── ui/
+│   ├── VocalB1.UI.sln        # .NET 9 solution (VB.NET Studio + C# Core/Engine/PluginSdk)
 │   ├── src/
-│   └── engine.settings.example.json
+│   │   ├── VocalB1.App/      # VB.NET Pro DAW desktop application
+│   │   ├── VocalB1.Core/     # Data-block models, pitch math, spatial solver, node graph
+│   │   ├── VocalB1.Engine/   # Native C11 & Python switchable render engine
+│   │   ├── VocalB1.PluginSdk/# Public plugin contracts (.NET 9)
+│   │   └── VocalB1.PluginHost# Plugin loader & lifecycle manager
+│   ├── plugins/              # Official plugin pack source
+│   └── tests/                # VocalB1.SelfTest & VocalB1.StartupTest
+├── plugins/                  # Official & community plugin packages & templates
+├── scripts/                  # Native build, release packaging & shortcut scripts
+├── vocal_lib/                # Python F0, formant, breath, and glottal models
 ├── languages/                # UI language packs (en / ja / zh)
-├── voicebank/                # put your voicebank here (none is bundled)
-└── tools/                    # helper scripts (the engine does not need them)
-    ├── spectrogram.py        # spectrogram view
-    ├── oscilloscope.py       # waveform view
-    ├── pit_editor.py         # pitch-curve editor
-    ├── _plosive_diag.py      # plosive transient diagnostics
-    └── test_vocal_lib.py     # library regression tests
+└── voicebank/                # Place UTAU voicebanks here (none bundled)
 ```
 
-The library has its own API reference: [vocal_lib/README.md](vocal_lib/README.md) (English / 中文 / 日本語).
-
 ---
 
-## Requirements
+## Build & Quick Start (Windows x64)
 
-- Python 3.10+
-- Windows 10/11 for the desktop UI; the Python engine itself is cross-platform
+### Prerequisites
 
-```bash
-pip install -r requirements.txt
-```
+- Windows 10 / 11 (x64)
+- [.NET 9.0 SDK](https://dotnet.microsoft.com/download/dotnet/9.0)
+- MSVC (Visual Studio C++ tools) or `gcc` / `clang` (for `vocalb1_native.dll`)
+- Optional: Python 3.10+ (`pip install -r requirements.txt`) if using the Python synthesis backend
 
-`matplotlib` (spectrum / spectrogram) and `pygame` (preview playback) are optional —
-synthesis alone does not need them.
-
-On Windows the requirements pull `pyworld-prebuilt` instead of `pyworld`, because upstream
-`pyworld` ships no wheels for Python 3.9+ (it would need a local MSVC build).
-
----
-
-## Quick start
-
-### 1. Add a voicebank
-
-**Drag and drop** — start VocalB1, then drag the voicebank folder onto the window. It is
-copied into `voicebank/<name>/` and loaded immediately. The folder must contain at least
-one `.wav` and an `icon.jpg`.
-
-**Or place it yourself** — put a UTAU **単独音 (single-note)** voicebank folder inside `voicebank/`:
-
-```
-voicebank/
-└── <your-voicebank>/
-    ├── _あ.wav
-    ├── ...
-    └── icon.jpg
-```
-
-No voicebank is bundled, for licensing reasons — see [voicebank/README.md](voicebank/README.md).
-
-### 2. Try the engine
-
-```bash
-python VocalB1Synthesizer.py
-```
-
-This renders the `DEFAULT_SEGMENTS` block near the top of that file into `_output/`.
-
-### 3. Run the desktop UI
-
-Open the solution under `ui/src/` in Visual Studio and build `VocalB1.App`, or run the
-published `VocalB1.App.exe`. The UI talks to the Python engine as a **separate process over
-a stdin/stdout JSON line protocol** — no embedded interpreter.
-
-No configuration is needed: the UI walks up from its own executable to find the directory
-containing `VocalB1Synthesizer.py`, and reads `languages/` from there. To override anything,
-copy `ui/engine.settings.example.json` to `ui/engine.settings.json` (git-ignored) and edit it.
-
----
-
-## How the voicebank is located
-
-Priority:
-
-1. `VOCALB1_LIB` environment variable (points straight at a voicebank directory)
-2. the **first subdirectory** of `<repository>/voicebank/`, sorted by name
-3. otherwise: error out with a hint
-
----
-
-## Parameters
-
-Each note carries its own settings:
-
-- **Target pitch** — C4 ... A5
-- **Beat position / length** — 0.25 beat minimum, splittable in half
-- **Breath level** — mix ratio between breath and voiced signal
-- **Formant follow ratio** — how much formants track the pitch shift (0 = fixed, 1 = follows fully)
-- **Decay curve** — per-segment volume envelope
-
-These live in the project file, so they can be edited and undone repeatedly.
-
----
-
-## Performance
-
-Measured on a 2-core / 2 GB machine:
-
-- 4-5 notes: about 2-5 seconds
-- a 25-second song: about 60 seconds (0.42x real time)
-- re-rendering: same cost as the first render (the voicebank is re-analysed each time)
-
----
-
-
----
-
-## Building a release
+### Build & Run
 
 ```powershell
-.\scripts\package-release.ps1              # both variants
-.\scripts\package-release.ps1 -Mode lite   # lite only
+# 1. Build the C11/AVX2 native engine DLL
+.\scripts\build-native.ps1 -Configuration Release
+
+# 2. Build the .NET 9 UI, plugins, and tests
+dotnet build ui\VocalB1.UI.sln -c Release
+
+# 3. Run the self-test suite
+dotnet run --project ui\tests\VocalB1.SelfTest\VocalB1.SelfTest.csproj -c Release
+
+# 4. Launch VocalB1 Studio
+dotnet run --project ui\src\VocalB1.App\VocalB1.App.vbproj -c Release
 ```
 
-Reads `VERSION`, publishes the WPF app, optionally bundles an embedded Python, and writes
-`dist/vocalb1-v<version>-win-x64-{full,lite}.zip` plus `SHA256SUMS.txt` and `RELEASE-NOTES.md`.
+### Add a Voicebank
 
-Version numbers are bumped by the script, not by hand:
-
-```powershell
-.\scripts\package-release.ps1 -Bump patch -Tag   # 1.0.0 -> 1.0.1, commits VERSION, tags v1.0.1
-```
-
-`-Bump` takes `patch` (bugfix), `minor` (new feature) or `major` (breaking change); `-NoCommit`
-leaves the change uncommitted and `-Tag` creates the annotated tag locally (never pushes).
-
-The full step-by-step checklist — pre-flight, verification, GitHub Release, rollback and
-troubleshooting — is in **[docs/RELEASE.md](docs/RELEASE.md)**.
-Both archives unpack into a single folder; the engine, `ui/bridge/`, `languages/` and an empty
-`voicebank/` are placed where the app auto-discovers them.
-
-## Licensing
-
-Source code is released under the **MIT** license — see [LICENSE](LICENSE).
-Scope and third-party licenses are listed in [NOTICE.md](NOTICE.md).
-
-**Voicebanks are not covered.** They are licensed by their respective rights holders; this
-project neither bundles nor redistributes any. Follow the terms of the voicebank you use —
-most allow personal non-commercial use and prohibit redistribution.
+Drag and drop a UTAU **単独音** voicebank folder (containing `.wav` samples and `icon.jpg`) onto the VocalB1 Studio window, or place it under `voicebank/<name>/`. See [voicebank/README.md](voicebank/README.md).
 
 ---
 
-## How this was built
+## Plugin Development & Interoperability
 
-**The core algorithm is the author's own code**: the synthesis pipeline in `vocal_lib` —
-voicebank analysis, pitch shifting, duration alignment, crossfade splicing, breath
-handling and loudness normalization. The design decisions, parameter choices and
-listening-based tuning are the author's as well.
+See [plugins/README.md](plugins/README.md) and the community starter template in [plugins/community/](plugins/community/) to build your own VB.NET or C# plugins.
 
-AI coding assistants were used for the desktop interface, code refactoring, test code,
-data plumbing (passing and converting data between the modules inside `vocal_lib`),
-and the phase vocoder implementation. The author reviewed and verified the result.
-
-The project uses open-source libraries (numpy, scipy, soundfile, pyworld) and contains no
-pretrained models.
+The built-in `VocalB1.Plugin.OfficialPack` supports importing and exporting:
+- **UTAU Sequence (`.ust`)**
+- **Standard MIDI File (`.mid`)**
+- **VocalB1 Note Sheet (`.vbn.json`)**
 
 ---
 
-## Acknowledgements
+## License
 
-- **Mingxuan** — designed the application icon, and tests every release before it ships.
-
-The icon is his work; see [NOTICE.md](NOTICE.md) for how it relates to the MIT license.
-
----
-
-## Author
-
-Xichun Guo · 2026
-
-Homepage: <https://vocalb1.com>
+This project is licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE).
+Upstream copyright notices are preserved in [NOTICE.md](NOTICE.md).

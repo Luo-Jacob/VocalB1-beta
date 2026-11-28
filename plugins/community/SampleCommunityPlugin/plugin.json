@@ -1,0 +1,12 @@
+{
+  "id": "community.sample.humanize",
+  "name": "社区示例：人声自然化工具 (C#)",
+  "version": "1.0.0",
+  "author": "Community",
+  "description": "演示如何编写 VocalB1 社区插件：一键为长音添加自然呼吸感与微弱起音过渡。",
+  "origin": "Community",
+  "entryAssembly": "SampleCommunityPlugin.dll",
+  "entryType": "SampleCommunityPlugin.SampleHumanizePlugin",
+  "minHostVersion": "2.1.0",
+  "capabilities": [ "ScoreProcessor" ]
+}

@@ -42,11 +42,12 @@ TestResults/
 *.pdb
 *.msi
 
-# ── 日志 / 临时 / 备份 ──
+# ── 日志 / 临时 / 备份 / 静态分析 ──
 *.log
 *.bak
 *.bak_*
 *.tmp
+*.nativecodeanalysis.xml
 Thumbs.db
 .DS_Store
 .vscode/
