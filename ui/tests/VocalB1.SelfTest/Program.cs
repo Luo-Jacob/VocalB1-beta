@@ -1820,6 +1820,53 @@ internal static class Program
             var d2 = switcher.ActiveEngineDisplay;
             Check("C 引擎：SwitchableRenderEngine 可在 NativeC 与 Python 间切换",
                 d1.Contains("vocalb1_native", StringComparison.OrdinalIgnoreCase) && !d2.Contains("vocalb1_native", StringComparison.OrdinalIgnoreCase));
+
+            // oto.ini parsing + VCV alias lookup
+            var otoText = "_a.wav=- あ,45,110,-280,80,30\nka.wav=k a,20,90,40,60,25";
+            var otoEntries = OtoIniParser.ParseText(otoText, tmpDir);
+            Check("oto.ini：解析 単独音 与 VCV 条目及负/正截止点",
+                otoEntries.Count == 2 && otoEntries[0].Alias == "- あ" && Math.Abs(otoEntries[0].ConsonantMs - 110) < 0.1 && Math.Abs(otoEntries[0].CutoffMs + 280) < 0.1);
+
+            // C11 Vocal Bus (De-esser + Compressor + Reverb)
+            var busL = new double[4410];
+            var busR = new double[4410];
+            Array.Copy(rendered.Left, busL, Math.Min(busL.Length, rendered.Left.Length));
+            Array.Copy(rendered.Right, busR, Math.Min(busR.Length, rendered.Right.Length));
+            var busRc = NativeEngineInterop.ProcessVocalBus(busL, busR, busL.Length, 44100, 0.45, 0.40, 0.18);
+            var busPeak = busL.Max(Math.Abs);
+            Check("C 引擎：人声总线（消齿音+压限+混响）输出有效立体声", busRc == 0 && busPeak > 0.01 && busPeak <= 1.0, $"rc={busRc}, peak={busPeak:0.000}");
+
+            // C11 Pitch Track Extraction (Humming-to-Score)
+            var ptOk = NativeEngineInterop.ExtractPitchTrack(samplePath, 0.015, out var ptF0, out var ptRms);
+            var validF0 = ptF0.Where(v => v > 100).ToArray();
+            Check("C 引擎：音频音高轨迹提取准确识别 440Hz", ptOk && validF0.Length > 5 && Math.Abs(validF0.Average() - 440.0) < 35.0,
+                $"frames={ptF0.Length}, meanHz={(validF0.Length > 0 ? validF0.Average() : 0):0.0}");
+
+            // C11 Preview Synth Note
+            var previewMono = NativeEngineInterop.SynthPreviewNote(0, 0.15, 44100);
+            Check("C 引擎：钢琴窗零延迟试听音色合成正常", previewMono.Length > 4000 && previewMono.Max(Math.Abs) > 0.05);
+
+            // C11 Multi-threaded AVX2 Benchmark (8 segments, cold vs incremental cache)
+            var benchSegs = Enumerable.Range(0, 8).Select(idx => new VoiceSegment
+            {
+                Audio = samplePath, SrcPitch = "A4", DstPitch = "C5",
+                BeatStart = 1.0 + idx * 0.5, BeatEnd = 1.5 + idx * 0.5, Vowel = "a"
+            }).ToList();
+            var benchDoc = new ProjectDocument { Bpm = 120 };
+            var benchLyric = new LyricDocument { Name = "Bench", Segments = benchSegs };
+            benchDoc.Lyrics.Add(benchLyric);
+            benchDoc.ParameterSets.Add(param);
+            var benchSinger = new SingerDocument { Name = "BS", LibraryRoot = tmpDir, LyricId = benchLyric.Id, ParameterSetId = param.Id };
+            benchDoc.Singers.Add(benchSinger);
+            var benchPlan = SingerRenderPlan.Build(benchDoc, benchSinger, 0, 1);
+            var benchWav = Path.Combine(tmpDir, "bench_mt.wav");
+            NativeEngineInterop.ClearWavCache();
+            var bResCold = await client.RenderAsync(new RenderRequest(benchDoc, benchPlan, benchWav));
+            var coldMs = client.LastRenderElapsedMs;
+            var bResWarm = await client.RenderAsync(new RenderRequest(benchDoc, benchPlan, benchWav));
+            var warmMs = client.LastRenderElapsedMs;
+            Check($"C 引擎基准：8 音段多线程 AVX2 合成 ({coldMs}ms) / 音段增量缓存 ({warmMs}ms)",
+                File.Exists(bResWarm.OutputPath) && client.LastCacheHits > 0, $"cold={coldMs}ms, warm={warmMs}ms, hits={client.LastCacheHits}");
         }
         finally
         {

@@ -95,6 +95,12 @@
                                 ToolTip="停止播放" WindowChrome.IsHitTestVisibleInChrome="True">
                             <Path Style="{StaticResource HollowIconPath}" Data="{StaticResource IconStop}" />
                         </Button>
+                        <ToggleButton Content="循环" IsChecked="{Binding LoopEnabled}" Margin="4,0,0,0" Padding="6,2" FontSize="11"
+                                      ToolTip="开启/关闭区间循环播放（右键音符可快速设为循环区间）" WindowChrome.IsHitTestVisibleInChrome="True" />
+                        <ToggleButton Content="节拍" IsChecked="{Binding MetronomeEnabled}" Margin="4,0,0,0" Padding="6,2" FontSize="11"
+                                      ToolTip="播放时开启节拍器提示音" WindowChrome.IsHitTestVisibleInChrome="True" />
+                        <ToggleButton Content="人声总线" IsChecked="{Binding VocalBusEnabled}" Margin="4,0,0,0" Padding="6,2" FontSize="11"
+                                      ToolTip="C11 原生消齿音 / 压限 / 立体声混响母带总线" WindowChrome.IsHitTestVisibleInChrome="True" />
                         <Border Width="1" Height="16" Background="{DynamicResource BorderBrush}" Margin="4,0,6,0" />
                         <controls:AudioSpectrumView x:Name="StatusSpectrumView"
                                                     Width="104" Height="20"
@@ -431,6 +437,10 @@
                             </ComboBox>
                             <Button Content="导入 BGM" Margin="10,0,0,0" Command="{Binding ImportBgmCommand}" />
                             <Button Content="清除 BGM" Command="{Binding ClearBgmCommand}" />
+                            <Button Content="哼唱扒谱" Margin="6,0,0,0" Command="{Binding ImportHummingWavCommand}"
+                                    ToolTip="导入清唱/哼唱 WAV，用 C11 自动识别音符与连续 PIT 曲线" />
+                            <Button Content="分轨导出" Margin="4,0,0,0" Command="{Binding ExportStemsCommand}"
+                                    ToolTip="将人声干声、乐器轨与总混 WAV 分别导出到文件夹" />
                             <TextBlock Text="{Binding BgmName}" Margin="6,0,0,0" VerticalAlignment="Center"
                                        MaxWidth="96" TextTrimming="CharacterEllipsis"
                                        Foreground="{DynamicResource DimBrush}"
@@ -453,10 +463,15 @@
                                                     SelectedNoteIndex="{Binding SelectedNoteIndex, Mode=TwoWay}"
                                                     SelectedPitchIndex="{Binding SelectedPitchIndex, Mode=TwoWay}"
                                                     PlayheadBeat="{Binding PlayheadBeat, Mode=TwoWay}"
+                                                    LoopEnabled="{Binding LoopEnabled}"
+                                                    LoopStartBeat="{Binding LoopStartBeat}"
+                                                    LoopEndBeat="{Binding LoopEndBeat}"
                                                     EditCommitted="OnRollEditCommitted"
                                                     PlayheadGrabbed="OnRollPlayheadGrabbed"
                                                     NoteAddRequested="OnRollNoteAddRequested"
-                                                    NoteDrawRequested="OnRollNoteDrawRequested" />
+                                                    NoteDrawRequested="OnRollNoteDrawRequested"
+                                                    PitchPreviewRequested="OnRollPitchPreviewRequested"
+                                                    LoopRegionRequested="OnRollLoopRegionRequested" />
                         </Border>
 
                         <Grid Grid.Row="3" Margin="0,6,0,0">
@@ -1149,8 +1164,13 @@
                     <TextBlock Text="· 渲染中" Margin="10,0,0,0" Foreground="{DynamicResource AccentBrush}"
                                VerticalAlignment="Center" FontSize="11"
                                Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
+                    <Border Width="1" Height="12" Background="{DynamicResource BorderBrush}" Margin="10,0,10,0" />
+                    <TextBlock Text="{Binding RenderPerfText}" VerticalAlignment="Center" FontSize="11"
+                               Foreground="{DynamicResource DimBrush}" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="历史" Height="22" Padding="6,1" FontSize="11" Margin="0,0,6,0"
+                            Command="{Binding ShowUndoHistoryCommand}" ToolTip="查看可撤销的操作历史时间线" />
                     <Button Style="{StaticResource IconToolButton}" Height="22" MinWidth="24" Padding="5,2"
                             Command="{Binding ToggleLeftPanelCommand}" ToolTip="折叠/展开左侧对象库">
                         <Path Style="{StaticResource HollowIconPath}" Width="12" Height="12" Data="{StaticResource IconLeftDock}" />

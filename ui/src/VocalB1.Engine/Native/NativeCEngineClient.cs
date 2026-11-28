@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using VocalB1.Core.Abstractions;
 using VocalB1.Core.Models;
 using VocalB1.Core.Pitch;
@@ -14,6 +17,15 @@ public sealed class NativeCEngineClient : IRenderEngine
     public bool IsReady { get; private set; }
 
     public string VersionText { get; private set; } = "vocalb1_native (C11)";
+
+    public bool EnableVocalBusMastering { get; set; } = true;
+    public double VocalBusDeEsser { get; set; } = 0.42;
+    public double VocalBusCompressor { get; set; } = 0.38;
+    public double VocalBusReverbWet { get; set; } = 0.14;
+
+    public long LastRenderElapsedMs { get; private set; }
+    public double LastPeakDbfs { get; private set; } = -60.0;
+    public int LastCacheHits { get; private set; }
 
     public Task InitializeAsync(CancellationToken cancellationToken = default)
     {
@@ -44,6 +56,23 @@ public sealed class NativeCEngineClient : IRenderEngine
         {
             var wavs = Directory.GetFiles(voicebankRoot, "*.wav", SearchOption.TopDirectoryOnly);
             Array.Sort(wavs, StringComparer.OrdinalIgnoreCase);
+
+            var cachePath = GetVoicebankCachePath(voicebankRoot, wavs);
+            if (cachePath is not null && File.Exists(cachePath))
+            {
+                try
+                {
+                    var cached = JsonSerializer.Deserialize<VoicebankAnalysis>(File.ReadAllText(cachePath));
+                    if (cached is not null && cached.Phonemes.Count > 0)
+                    {
+                        progress?.Report(new EngineEvent(EngineEventKind.Progress, "命中声库磁盘索引缓存（零等待）", 1.0));
+                        return cached;
+                    }
+                }
+                catch
+                {
+                }
+            }
 
             var analysis = new VoicebankAnalysis
             {
@@ -144,8 +173,43 @@ public sealed class NativeCEngineClient : IRenderEngine
                 analysis.Breath[vowel] = Math.Clamp(vals[vals.Count / 2], 0.05, 4.0);
             }
 
+            if (cachePath is not null)
+            {
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
+                    File.WriteAllText(cachePath, JsonSerializer.Serialize(analysis));
+                }
+                catch
+                {
+                }
+            }
+
             return analysis;
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static string? GetVoicebankCachePath(string voicebankRoot, string[] wavs)
+    {
+        try
+        {
+            long maxTicks = 0;
+            foreach (var w in wavs)
+            {
+                var ticks = File.GetLastWriteTimeUtc(w).Ticks;
+                if (ticks > maxTicks) maxTicks = ticks;
+            }
+            var otoPath = Path.Combine(voicebankRoot, "oto.ini");
+            var otoTicks = File.Exists(otoPath) ? File.GetLastWriteTimeUtc(otoPath).Ticks : 0;
+            var key = $"{Path.GetFullPath(voicebankRoot)}|{wavs.Length}|{maxTicks}|{otoTicks}";
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))).ToLowerInvariant()[..16];
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VocalB1", "cache");
+            return Path.Combine(dir, $"vb_{hash}.json");
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public async Task<RenderResult> RenderAsync(
@@ -211,10 +275,28 @@ public sealed class NativeCEngineClient : IRenderEngine
                 ? fsCurve.Average()
                 : 0.0;
 
+            var resolverByDir = new Dictionary<string, VoicebankSampleResolver>(StringComparer.OrdinalIgnoreCase);
             var segInputs = new NativeEngineInterop.Vb1SegmentInput[plan.Segments.Count];
             for (var i = 0; i < plan.Segments.Count; i++)
             {
                 var s = plan.Segments[i];
+                double otoOffset = 0, otoConsonant = 0, otoCutoff = 0;
+                var wavDir = !string.IsNullOrWhiteSpace(s.Audio) ? Path.GetDirectoryName(s.Audio) : null;
+                if (!string.IsNullOrWhiteSpace(wavDir))
+                {
+                    if (!resolverByDir.TryGetValue(wavDir, out var resolver))
+                    {
+                        resolver = new VoicebankSampleResolver(wavDir);
+                        resolverByDir[wavDir] = resolver;
+                    }
+                    if (resolver.TryGetOtoEntry(s, out var oto) && oto is not null)
+                    {
+                        otoOffset = oto.OffsetMs;
+                        otoConsonant = oto.ConsonantMs;
+                        otoCutoff = oto.CutoffMs;
+                    }
+                }
+
                 segInputs[i] = new NativeEngineInterop.Vb1SegmentInput
                 {
                     WavPath = s.Audio,
@@ -226,12 +308,16 @@ public sealed class NativeCEngineClient : IRenderEngine
                     FormantShift = formantShiftMean,
                     TransitionBeats = s.Transition,
                     IsUnvoiced = 0,
+                    OtoOffsetMs = otoOffset,
+                    OtoConsonantMs = otoConsonant,
+                    OtoCutoffMs = otoCutoff,
                 };
             }
 
             var outLeft = new double[totalSamples];
             var outRight = new double[totalSamples];
 
+            var hitsBefore = NativeEngineInterop.GetWavCacheHits();
             var rc = NativeEngineInterop.RenderSinger(
                 sampleRate,
                 bpm,
@@ -253,6 +339,22 @@ public sealed class NativeCEngineClient : IRenderEngine
             if (rc != 0)
                 throw new EngineException($"原生 C 引擎合成失败（错误码 {rc}）。");
 
+            if (EnableVocalBusMastering)
+            {
+                NativeEngineInterop.ProcessVocalBus(
+                    outLeft, outRight, totalSamples, sampleRate,
+                    VocalBusDeEsser, VocalBusCompressor, VocalBusReverbWet);
+            }
+
+            double peak = 0.0;
+            for (var i = 0; i < totalSamples; i++)
+            {
+                var a = Math.Max(Math.Abs(outLeft[i]), Math.Abs(outRight[i]));
+                if (a > peak) peak = a;
+            }
+            LastPeakDbfs = peak > 1e-6 ? 20.0 * Math.Log10(peak) : -60.0;
+            LastCacheHits = Math.Max(0, NativeEngineInterop.GetWavCacheHits() - hitsBefore);
+
             cancellationToken.ThrowIfCancellationRequested();
 
             var dir = Path.GetDirectoryName(request.OutputPath);
@@ -267,6 +369,7 @@ public sealed class NativeCEngineClient : IRenderEngine
         }, cancellationToken).ConfigureAwait(false);
 
         sw.Stop();
+        LastRenderElapsedMs = sw.ElapsedMilliseconds;
         var wavInfo = WavReader.ReadInfo(request.OutputPath);
         return new RenderResult(request.OutputPath, sw.Elapsed)
         {

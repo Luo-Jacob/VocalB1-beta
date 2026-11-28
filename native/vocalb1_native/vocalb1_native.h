@@ -31,6 +31,9 @@ typedef struct Vb1SegmentInput {
     double formant_shift;
     double transition_beats;
     int32_t is_unvoiced;
+    double oto_offset_ms;
+    double oto_consonant_ms;
+    double oto_cutoff_ms;
 } Vb1SegmentInput;
 
 typedef void (VB1_CALL* vb1_progress_cb)(double progress, const char* message, void* user_data);
@@ -92,6 +95,30 @@ VB1_API int VB1_CALL vb1_write_wav_stereo(
     int frames,
     int sample_rate,
     int bit_depth);
+
+VB1_API int VB1_CALL vb1_process_vocal_bus(
+    double* left,
+    double* right,
+    int frames,
+    int sample_rate,
+    double deesser_amount,
+    double comp_amount,
+    double reverb_wet);
+
+VB1_API int VB1_CALL vb1_extract_pitch_track(
+    const wchar_t* wav_path,
+    double frame_period_sec,
+    double* out_f0_hz,
+    double* out_rms,
+    int max_frames,
+    int* out_frame_count);
+
+VB1_API int VB1_CALL vb1_synth_preview_note(
+    double pitch_semitone,
+    double duration_sec,
+    int sample_rate,
+    double* out_mono,
+    int max_samples);
 
 #ifdef __cplusplus
 }

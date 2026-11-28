@@ -1,6 +1,8 @@
 Imports System.Globalization
 Imports System.IO
 Imports System.Text
+Imports System.Text.RegularExpressions
+Imports System.Xml.Linq
 Imports VocalB1.Core.Models
 Imports VocalB1.Core.Pitch
 
@@ -375,4 +377,127 @@ Friend Module UstMidiInterop
             dst.Add(stack.Pop())
         End While
     End Sub
+
+    Public Function ImportLrc(filePath As String, Optional bpm As Double = 120.0) As LyricDocument
+        Dim text = ReadTextAutoEncoding(filePath)
+        Dim lyric = New LyricDocument With {
+            .Name = Path.GetFileNameWithoutExtension(filePath) & " (LRC)",
+            .ResolveFromVoicebank = True
+        }
+
+        Dim safeBpm = If(bpm > 20.0, bpm, 120.0)
+        Dim beatsPerSec = safeBpm / 60.0
+        Dim regex = New Regex("\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\](.*)", RegexOptions.Compiled)
+        Dim timedLines As New List(Of KeyValuePair(Of Double, String))()
+
+        For Each rawLine In text.Split({vbCrLf, vbLf, vbCr}, StringSplitOptions.RemoveEmptyEntries)
+            Dim m = regex.Match(rawLine.Trim())
+            If Not m.Success Then Continue For
+            Dim mins = Integer.Parse(m.Groups(1).Value, CultureInfo.InvariantCulture)
+            Dim secs = Integer.Parse(m.Groups(2).Value, CultureInfo.InvariantCulture)
+            Dim msStr = m.Groups(3).Value
+            Dim fracSec As Double = 0.0
+            If Not String.IsNullOrEmpty(msStr) Then
+                Dim val = Integer.Parse(msStr, CultureInfo.InvariantCulture)
+                fracSec = If(msStr.Length = 3, val / 1000.0, val / 100.0)
+            End If
+            Dim content = m.Groups(4).Value.Trim()
+            If String.IsNullOrWhiteSpace(content) Then Continue For
+            Dim secTotal = mins * 60.0 + secs + fracSec
+            timedLines.Add(New KeyValuePair(Of Double, String)(secTotal, content))
+        Next
+
+        timedLines.Sort(Function(a, b) a.Key.CompareTo(b.Key))
+        For i = 0 To timedLines.Count - 1
+            Dim startSec = timedLines(i).Key
+            Dim endSec = If(i + 1 < timedLines.Count, Math.Min(timedLines(i + 1).Key, startSec + 4.0), startSec + 2.0)
+            If endSec <= startSec + 0.15 Then endSec = startSec + 0.5
+            Dim tokens = timedLines(i).Value.Split({" "c, vbTab}, StringSplitOptions.RemoveEmptyEntries)
+            If tokens.Length = 1 AndAlso tokens(0).Length > 1 Then
+                ' Split individual characters for CJK/Kana lines
+                Dim chars = tokens(0).ToCharArray()
+                Dim stepBeat = Math.Max(0.25, ((endSec - startSec) * beatsPerSec) / chars.Length)
+                Dim b = 1.0 + startSec * beatsPerSec
+                For Each ch In chars
+                    Dim chStr = ch.ToString()
+                    lyric.Segments.Add(New VoiceSegment With {
+                        .LyricOverride = chStr,
+                        .Phoneme = chStr,
+                        .DstPitch = "C4",
+                        .SrcPitch = "D4",
+                        .BeatStart = b,
+                        .BeatEnd = b + stepBeat
+                    })
+                    b += stepBeat
+                Next
+            Else
+                Dim stepBeat = Math.Max(0.25, ((endSec - startSec) * beatsPerSec) / Math.Max(1, tokens.Length))
+                Dim b = 1.0 + startSec * beatsPerSec
+                For Each tok In tokens
+                    lyric.Segments.Add(New VoiceSegment With {
+                        .LyricOverride = tok,
+                        .Phoneme = tok,
+                        .DstPitch = "C4",
+                        .SrcPitch = "D4",
+                        .BeatStart = b,
+                        .BeatEnd = b + stepBeat
+                    })
+                    b += stepBeat
+                Next
+            End If
+        Next
+
+        lyric.Phrase = LyricPhrase.FromSegments(lyric.Segments)
+        Return lyric
+    End Function
+
+    Public Function ImportVsqx(filePath As String) As LyricDocument
+        Dim doc = XDocument.Load(filePath)
+        Dim lyric = New LyricDocument With {
+            .Name = Path.GetFileNameWithoutExtension(filePath) & " (VSQX)",
+            .ResolveFromVoicebank = True
+        }
+
+        Dim firstTrack = doc.Descendants().FirstOrDefault(Function(e) e.Name.LocalName = "vsTrack" OrElse e.Name.LocalName = "musicalPart")
+        Dim scope = If(firstTrack, doc.Root)
+        If scope Is Nothing Then Return lyric
+
+        For Each noteEl In scope.Descendants().Where(Function(e) e.Name.LocalName = "note")
+            Dim tStr = GetChildValue(noteEl, {"t", "posTick"})
+            Dim dStr = GetChildValue(noteEl, {"dur", "durTick"})
+            Dim nStr = GetChildValue(noteEl, {"n", "noteNum"})
+            Dim yStr = GetChildValue(noteEl, {"y", "lyric"})
+
+            Dim posTick As Double = 0
+            Dim durTick As Double = DefaultTicksPerBeat
+            Dim noteNum As Integer = 60
+            Double.TryParse(tStr, NumberStyles.Float, CultureInfo.InvariantCulture, posTick)
+            Double.TryParse(dStr, NumberStyles.Float, CultureInfo.InvariantCulture, durTick)
+            Integer.TryParse(nStr, NumberStyles.Integer, CultureInfo.InvariantCulture, noteNum)
+
+            Dim lyrText = If(String.IsNullOrWhiteSpace(yStr), "あ", yStr.Trim())
+            Dim bStart = 1.0 + Math.Max(0.0, posTick / CDbl(DefaultTicksPerBeat))
+            Dim bEnd = bStart + Math.Max(0.125, durTick / CDbl(DefaultTicksPerBeat))
+
+            lyric.Segments.Add(New VoiceSegment With {
+                .LyricOverride = lyrText,
+                .Phoneme = lyrText,
+                .DstPitch = PitchMath.ToPitchName(noteNum - 60),
+                .SrcPitch = "D4",
+                .BeatStart = bStart,
+                .BeatEnd = bEnd
+            })
+        Next
+
+        lyric.Phrase = LyricPhrase.FromSegments(lyric.Segments)
+        Return lyric
+    End Function
+
+    Private Function GetChildValue(parent As XElement, names As String()) As String
+        For Each n In names
+            Dim el = parent.Elements().FirstOrDefault(Function(e) e.Name.LocalName = n)
+            If el IsNot Nothing Then Return el.Value
+        Next
+        Return String.Empty
+    End Function
 End Module

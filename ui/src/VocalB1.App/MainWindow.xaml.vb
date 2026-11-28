@@ -176,6 +176,16 @@ Partial Public Class MainWindow
         End If
     End Sub
 
+    Private Sub OnRollPitchPreviewRequested(sender As Object, semitone As Integer)
+        PreviewSynthPlayer.PlayPitch(semitone)
+    End Sub
+
+    Private Sub OnRollLoopRegionRequested(sender As Object, region As Tuple(Of Double, Double))
+        If region IsNot Nothing Then
+            _viewModel?.SetLoopRegion(region.Item1, region.Item2)
+        End If
+    End Sub
+
     Private Sub OnWindowPreviewKeyDown(sender As Object, e As KeyEventArgs)
         If _viewModel IsNot Nothing AndAlso _viewModel.IsAnalyzingVoicebank Then
             e.Handled = True

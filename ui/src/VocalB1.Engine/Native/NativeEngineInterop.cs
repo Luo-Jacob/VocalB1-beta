@@ -23,6 +23,9 @@ public static unsafe class NativeEngineInterop
         public double FormantShift;
         public double TransitionBeats;
         public int IsUnvoiced;
+        public double OtoOffsetMs;
+        public double OtoConsonantMs;
+        public double OtoCutoffMs;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -160,6 +163,33 @@ public static unsafe class NativeEngineInterop
         int frames,
         int sampleRate,
         int bitDepth);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int vb1_process_vocal_bus(
+        double* left,
+        double* right,
+        int frames,
+        int sampleRate,
+        double deesserAmount,
+        double compAmount,
+        double reverbWet);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
+    private static extern int vb1_extract_pitch_track(
+        string wavPath,
+        double framePeriodSec,
+        double* outF0Hz,
+        double* outRms,
+        int maxFrames,
+        out int outFrameCount);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    private static extern int vb1_synth_preview_note(
+        double pitchSemitone,
+        double durationSec,
+        int sampleRate,
+        double* outMono,
+        int maxSamples);
 
     public static string GetVersion()
     {
@@ -328,5 +358,70 @@ public static unsafe class NativeEngineInterop
         {
             return vb1_write_wav_stereo(outputPath, pL, pR, frames, sampleRate, bitDepth);
         }
+    }
+
+    public static int ProcessVocalBus(
+        double[] left,
+        double[] right,
+        int frames,
+        int sampleRate,
+        double deesserAmount = 0.45,
+        double compAmount = 0.40,
+        double reverbWet = 0.16)
+    {
+        EnsureLoaded();
+        if (_handle == 0)
+            return -100;
+
+        fixed (double* pL = left)
+        fixed (double* pR = right)
+        {
+            return vb1_process_vocal_bus(pL, pR, frames, sampleRate, deesserAmount, compAmount, reverbWet);
+        }
+    }
+
+    public static bool ExtractPitchTrack(
+        string wavPath,
+        double framePeriodSec,
+        out double[] f0Hz,
+        out double[] rms,
+        int maxFrames = 6000)
+    {
+        f0Hz = Array.Empty<double>();
+        rms = Array.Empty<double>();
+        EnsureLoaded();
+        if (_handle == 0 || string.IsNullOrWhiteSpace(wavPath) || !File.Exists(wavPath))
+            return false;
+
+        var f0Buf = new double[maxFrames];
+        var rmsBuf = new double[maxFrames];
+        int actualCount;
+        fixed (double* pF0 = f0Buf)
+        fixed (double* pRms = rmsBuf)
+        {
+            var rc = vb1_extract_pitch_track(wavPath, framePeriodSec, pF0, pRms, maxFrames, out actualCount);
+            if (rc != 0 || actualCount <= 0)
+                return false;
+        }
+
+        f0Hz = f0Buf[..actualCount];
+        rms = rmsBuf[..actualCount];
+        return true;
+    }
+
+    public static double[] SynthPreviewNote(double pitchSemitone, double durationSec = 0.28, int sampleRate = 44100)
+    {
+        EnsureLoaded();
+        var maxSamples = Math.Clamp((int)Math.Ceiling(durationSec * sampleRate) + 16, 128, sampleRate * 2);
+        var buf = new double[maxSamples];
+        if (_handle == 0)
+            return Array.Empty<double>();
+
+        int written;
+        fixed (double* pBuf = buf)
+        {
+            written = vb1_synth_preview_note(pitchSemitone, durationSec, sampleRate, pBuf, maxSamples);
+        }
+        return written > 0 ? buf[..written] : Array.Empty<double>();
     }
 }

@@ -123,6 +123,16 @@ Namespace ViewModels
         Private _dictionaryBeats As Double = 1.0
         Private _dictionaryDstPitch As String = "G4"
 
+        Private _loopEnabled As Boolean
+        Private _loopStartBeat As Double = 1.0
+        Private _loopEndBeat As Double = 5.0
+        Private _metronomeEnabled As Boolean
+        Private _lastMetronomeBeat As Integer = -1
+        Private _renderPerfText As String = "C11 就绪"
+        Private ReadOnly _lastStemPaths As New List(Of String)()
+        Private ReadOnly _undoDescriptions As New List(Of String)()
+        Private ReadOnly _autoSaveTimer As DispatcherTimer
+
         Public Event LayoutChanged As EventHandler
 
         Public Sub New(services As AppServices)
@@ -227,6 +237,14 @@ Namespace ViewModels
             SetCardCornerRadiusCommand = New RelayCommand(Sub(p) SetCardCornerRadius(TryCast(p, String)))
             SetUiScaleCommand = New RelayCommand(Sub(p) SetUiScale(TryCast(p, String)))
 
+            ExportStemsCommand = New RelayCommand(Sub() ExportStems(), Function() Not String.IsNullOrWhiteSpace(_lastMixPath) AndAlso File.Exists(_lastMixPath))
+            ImportHummingWavCommand = New RelayCommand(Sub() ImportHummingWav(), Function() CanEdit AndAlso ActiveLyric IsNot Nothing)
+            ShowUndoHistoryCommand = New RelayCommand(Sub() ShowUndoHistory())
+
+            _autoSaveTimer = New DispatcherTimer() With {.Interval = TimeSpan.FromSeconds(60)}
+            AddHandler _autoSaveTimer.Tick, Sub() TryAutoSave()
+            _autoSaveTimer.Start()
+
             _playheadTimer = New DispatcherTimer(DispatcherPriority.Render) With {
                 .Interval = TimeSpan.FromMilliseconds(33)
             }
@@ -242,8 +260,9 @@ Namespace ViewModels
 
             LoadProject(_project, Nothing)
             LoadDefaultDictionary()
+            OfferRecoveryIfPresent()
             AddLog("info", $"Repository root: {services.Options.RepositoryRoot}")
-            AddLog("info", "对象库工程已就绪（VB.NET UI + 插件宿主）：歌词 / 参数 / 歌手三库，不改动 Python 底层。")
+            AddLog("info", "对象库工程已就绪（VocalB1-beta Pro DAW · C11/AVX2 原生加速 + 插件宿主）。")
         End Sub
 
         ' ------------------------------------------------------------------
@@ -420,6 +439,76 @@ Namespace ViewModels
         Public ReadOnly Property SetCustomAccentHexCommand As ICommand
         Public ReadOnly Property SetCardCornerRadiusCommand As ICommand
         Public ReadOnly Property SetUiScaleCommand As ICommand
+        Public ReadOnly Property ExportStemsCommand As ICommand
+        Public ReadOnly Property ImportHummingWavCommand As ICommand
+        Public ReadOnly Property ShowUndoHistoryCommand As ICommand
+
+        Public Property LoopEnabled As Boolean
+            Get
+                Return _loopEnabled
+            End Get
+            Set(value As Boolean)
+                SetProperty(_loopEnabled, value)
+            End Set
+        End Property
+
+        Public Property LoopStartBeat As Double
+            Get
+                Return _loopStartBeat
+            End Get
+            Set(value As Double)
+                SetProperty(_loopStartBeat, Math.Max(1.0, value))
+            End Set
+        End Property
+
+        Public Property LoopEndBeat As Double
+            Get
+                Return _loopEndBeat
+            End Get
+            Set(value As Double)
+                SetProperty(_loopEndBeat, Math.Max(_loopStartBeat + 0.25, value))
+            End Set
+        End Property
+
+        Public Property MetronomeEnabled As Boolean
+            Get
+                Return _metronomeEnabled
+            End Get
+            Set(value As Boolean)
+                If SetProperty(_metronomeEnabled, value) Then
+                    _lastMetronomeBeat = -1
+                End If
+            End Set
+        End Property
+
+        Public Property VocalBusEnabled As Boolean
+            Get
+                Return _services.SwitchableEngine.NativeClient.EnableVocalBusMastering
+            End Get
+            Set(value As Boolean)
+                If _services.SwitchableEngine.NativeClient.EnableVocalBusMastering <> value Then
+                    _services.SwitchableEngine.NativeClient.EnableVocalBusMastering = value
+                    OnPropertyChanged(NameOf(VocalBusEnabled))
+                    AddLog("info", If(value, "已开启 C11 人声总线（消齿音/压限/混响）。", "已关闭 C11 人声总线（输出干声）。"))
+                End If
+            End Set
+        End Property
+
+        Public Property RenderPerfText As String
+            Get
+                Return _renderPerfText
+            End Get
+            Private Set(value As String)
+                SetProperty(_renderPerfText, value)
+            End Set
+        End Property
+
+        Public Sub SetLoopRegion(startBeat As Double, endBeat As Double)
+            LoopStartBeat = Math.Max(1.0, startBeat)
+            LoopEndBeat = Math.Max(LoopStartBeat + 0.25, endBeat)
+            LoopEnabled = True
+            AddLog("info", $"已设置循环区间：第 {LoopStartBeat:0.##} ~ {LoopEndBeat:0.##} 拍。")
+        End Sub
 
         Private _customAccentHexInput As String = String.Empty
 
@@ -1595,6 +1684,7 @@ Namespace ViewModels
                 ProjectJson.Save(_project, pathVal, Path.GetDirectoryName(pathVal))
                 _projectPath = pathVal
                 _savedSnapshot = ProjectJson.Serialize(_project, Path.GetDirectoryName(pathVal))
+                ClearAutoSaveSnapshot()
                 OnPropertyChanged(NameOf(ProjectPathText))
                 SetStatus("已保存：{0}", Path.GetFileName(pathVal))
                 AddLog("info", LanguageService.TranslateFormat("工程已保存：{0}", pathVal))
@@ -1874,10 +1964,14 @@ Namespace ViewModels
         ' ------------------------------------------------------------------
         ' Undo / redo
         ' ------------------------------------------------------------------
-        Private Sub PushUndo()
+        Private Sub PushUndo(Optional actionLabel As String = "编辑操作")
             If Not CanEdit Then Return
             _undoStack.Add(_project.Clone())
-            If _undoStack.Count > MaxUndoSteps Then _undoStack.RemoveAt(0)
+            _undoDescriptions.Add($"{DateTime.Now:HH:mm:ss} · {actionLabel}")
+            If _undoStack.Count > MaxUndoSteps Then
+                _undoStack.RemoveAt(0)
+                If _undoDescriptions.Count > 0 Then _undoDescriptions.RemoveAt(0)
+            End If
             _redoStack.Clear()
             TryCast(UndoCommand, RelayCommand)?.RaiseCanExecuteChanged()
             TryCast(RedoCommand, RelayCommand)?.RaiseCanExecuteChanged()
@@ -1888,6 +1982,7 @@ Namespace ViewModels
             _redoStack.Add(_project.Clone())
             _project = _undoStack(_undoStack.Count - 1)
             _undoStack.RemoveAt(_undoStack.Count - 1)
+            If _undoDescriptions.Count > 0 Then _undoDescriptions.RemoveAt(_undoDescriptions.Count - 1)
             RebuildRows()
             RefreshLibrary()
             RaiseAllCommandStates()
@@ -2927,8 +3022,19 @@ Namespace ViewModels
                         bitDepth)
                 End If
 
+                _lastStemPaths.Clear()
+                _lastStemPaths.AddRange(outputs)
                 _lastMixPath = If(EnsureBgmMix(mixPath), mixPath)
                 OnPropertyChanged(NameOf(ActivePlaybackPath))
+                TryCast(ExportStemsCommand, RelayCommand)?.RaiseCanExecuteChanged()
+
+                Dim nc = _services.SwitchableEngine.NativeClient
+                If _services.SwitchableEngine.ActiveBackend = EngineBackend.NativeC Then
+                    RenderPerfText = $"耗时 {nc.LastRenderElapsedMs} ms · 缓存命中 {nc.LastCacheHits} · 峰值 {nc.LastPeakDbfs:0.0} dBFS"
+                Else
+                    RenderPerfText = "Python 引擎渲染完成"
+                End If
+
                 SetPreviewInfo("{0} 个歌手 · {1} 个乐器 · {2}", singersToRender.Count, instrumentsToRender.Count, DateTime.Now.ToString("HH:mm:ss"))
                 SetStatus("渲染完成：{0}", Path.GetFileName(_lastMixPath))
                 AddLog("info", LanguageService.TranslateFormat("渲染完成：{0}", _lastMixPath))
@@ -2981,13 +3087,33 @@ Namespace ViewModels
         Private Sub SyncPlayheadFromPlayback()
             If Not IsPlaying Then Return
             Dim seconds = _services.Playback.Position.TotalSeconds
+            Dim currentBeat = 1.0 + seconds * _project.Bpm / 60.0
+
+            If _metronomeEnabled Then
+                Dim beatInt = CInt(Math.Floor(currentBeat - 1.0))
+                If beatInt <> _lastMetronomeBeat AndAlso beatInt >= 0 Then
+                    _lastMetronomeBeat = beatInt
+                    Dim isAccent = (beatInt Mod Math.Max(1, _project.BeatsPerBar) = 0)
+                    PreviewSynthPlayer.PlayMetronomeTick(isAccent)
+                End If
+            End If
+
+            If _loopEnabled AndAlso _loopEndBeat > _loopStartBeat AndAlso currentBeat >= _loopEndBeat Then
+                Dim loopStartSec = Math.Max(0.0, (_loopStartBeat - 1.0) * 60.0 / Math.Max(1.0, _project.Bpm))
+                _lastMetronomeBeat = -1
+                _services.Playback.Play(_lastMixPath, TimeSpan.FromSeconds(loopStartSec))
+                PlayheadBeat = _loopStartBeat
+                LivePlaybackSeconds = loopStartSec
+                Return
+            End If
+
             Dim ended = (_playbackSeconds > 0 AndAlso seconds >= _playbackSeconds - 0.05) OrElse (Not _services.Playback.IsPlaying AndAlso seconds > 0.25)
             If ended Then
                 FinishPlayback(rewind:=True)
                 Return
             End If
             LivePlaybackSeconds = seconds
-            PlayheadBeat = 1.0 + seconds * _project.Bpm / 60.0
+            PlayheadBeat = currentBeat
         End Sub
 
         Private Sub FinishPlayback(rewind As Boolean)
@@ -3702,6 +3828,115 @@ Namespace ViewModels
                 RaiseEvent SelectionChanged(Me, EventArgs.Empty)
             End Sub
         End Class
+
+        ' ------------------------------------------------------------------
+        ' Stems Export, Humming-to-Score, AutoSave & Undo History
+        ' ------------------------------------------------------------------
+        Private Sub ExportStems()
+            If String.IsNullOrWhiteSpace(_lastMixPath) OrElse Not File.Exists(_lastMixPath) Then
+                AddLog("warn", "请先渲染后再导出分轨。")
+                Return
+            End If
+
+            Dim dlg = New OpenFolderDialog With {.Title = "选择分轨 (Stems) 输出文件夹"}
+            If dlg.ShowDialog() <> True Then Return
+
+            Try
+                Dim outDir = dlg.FolderName
+                Directory.CreateDirectory(outDir)
+                Dim count = 0
+                For Each stem In _lastStemPaths
+                    If File.Exists(stem) Then
+                        File.Copy(stem, Path.Combine(outDir, Path.GetFileName(stem)), overwrite:=True)
+                        count += 1
+                    End If
+                Next
+                File.Copy(_lastMixPath, Path.Combine(outDir, "master_mix.wav"), overwrite:=True)
+                count += 1
+                AddLog("info", $"分轨导出成功：共 {count} 个 WAV 文件已保存至 {outDir}")
+                MessageBox.Show($"已成功导出 {count} 个分轨与总混 WAV 至：{Environment.NewLine}{outDir}", "分轨导出完成", MessageBoxButton.OK, MessageBoxImage.Information)
+            Catch ex As Exception
+                ReportError(ex)
+            End Try
+        End Sub
+
+        Private Sub ImportHummingWav()
+            If Not CanEdit OrElse ActiveLyric Is Nothing Then Return
+            Dim dlg = New OpenFileDialog With {
+                .Title = "选择哼唱/清唱参考 WAV 自动扒谱",
+                .Filter = "WAV 音频 (*.wav)|*.wav"
+            }
+            If dlg.ShowDialog() <> True Then Return
+
+            Try
+                Dim imported = AudioToScoreConverter.Convert(dlg.FileName, _project.Bpm, "あ")
+                PushUndo("哼唱自动扒谱")
+                Dim target = ActiveLyric
+                target.Segments.Clear()
+                target.Segments.AddRange(imported.Segments)
+                target.PitchRaster = imported.PitchRaster
+                target.Phrase = LyricPhrase.FromSegments(target.Segments)
+                _rollRevision += 1
+                OnPropertyChanged(NameOf(RollRevision))
+                RebuildRows()
+                AddLog("info", $"哼唱扒谱完成：识别 {imported.Segments.Count} 个音符并写入「{target.Name}」。")
+            Catch ex As Exception
+                ReportError(ex)
+            End Try
+        End Sub
+
+        Private Sub ShowUndoHistory()
+            If _undoDescriptions.Count = 0 Then
+                MessageBox.Show("当前暂无可撤销的历史步骤。", "撤销历史", MessageBoxButton.OK, MessageBoxImage.Information)
+                Return
+            End If
+            Dim lines = _undoDescriptions.AsEnumerable().Reverse().Take(25)
+            MessageBox.Show(String.Join(Environment.NewLine, lines), $"最近撤销历史（共 {_undoStack.Count} 步）", MessageBoxButton.OK, MessageBoxImage.Information)
+        End Sub
+
+        Private Shared Function AutoSavePath() As String
+            Dim dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VocalB1", "autosave")
+            Return Path.Combine(dir, "recovery.vbp")
+        End Function
+
+        Private Sub TryAutoSave()
+            If Not CanEdit OrElse IsBusy OrElse _undoStack.Count = 0 Then Return
+            Try
+                Dim p = AutoSavePath()
+                Dim dir = Path.GetDirectoryName(p)
+                If Not String.IsNullOrEmpty(dir) Then Directory.CreateDirectory(dir)
+                ProjectJson.Save(_project, p, dir)
+            Catch
+            End Try
+        End Sub
+
+        Private Shared Sub ClearAutoSaveSnapshot()
+            Try
+                Dim p = AutoSavePath()
+                If File.Exists(p) Then File.Delete(p)
+            Catch
+            End Try
+        End Sub
+
+        Private Sub OfferRecoveryIfPresent()
+            Try
+                Dim p = AutoSavePath()
+                If Not File.Exists(p) Then Return
+                Dim info = New FileInfo(p)
+                If (DateTime.Now - info.LastWriteTime).TotalHours > 24 Then Return
+                Dim res = MessageBox.Show(
+                    $"检测到上次未保存的自动恢复快照（{info.LastWriteTime:yyyy-MM-dd HH:mm:ss}），是否恢复？",
+                    "自动恢复工程", MessageBoxButton.YesNo, MessageBoxImage.Question)
+                If res = MessageBoxResult.Yes Then
+                    Dim recovered = ProjectJson.Load(p, Path.GetDirectoryName(p))
+                    LoadProject(recovered, Nothing)
+                    AddLog("info", "已从自动备份恢复工程快照。")
+                Else
+                    ClearAutoSaveSnapshot()
+                End If
+            Catch
+            End Try
+        End Sub
     End Class
 
 End Namespace

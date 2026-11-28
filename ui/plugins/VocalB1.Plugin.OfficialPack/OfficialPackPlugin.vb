@@ -92,6 +92,30 @@ Public NotInheritable Class OfficialPackPlugin
                 .Title = "音符对齐到 1/4 拍网格",
                 .Category = "官方乐谱工具",
                 .Description = "将当前歌词中的起止拍位对齐到 0.25 拍。"
+            },
+            New ScoreActionDescriptor With {
+                .Id = "style_portamento_vibrato",
+                .Title = "唱腔预设：自然滑音 + 尾音颤音",
+                .Category = "零体积唱腔预设",
+                .Description = "为长音自动绘制字头微滑音与尾音正弦颤音 PIT 曲线。"
+            },
+            New ScoreActionDescriptor With {
+                .Id = "style_autotune",
+                .Title = "唱腔预设：硬切电音 (Auto-Tune)",
+                .Category = "零体积唱腔预设",
+                .Description = "清除过渡滑音并将 PIT 线对齐到硬阶梯音高。"
+            },
+            New ScoreActionDescriptor With {
+                .Id = "style_breathy_ballad",
+                .Title = "唱腔预设：抒情气声",
+                .Category = "零体积唱腔预设",
+                .Description = "适度提升气声并延长音符过渡时间，呈现柔和抒情唱腔。"
+            },
+            New ScoreActionDescriptor With {
+                .Id = "style_energetic_pop",
+                .Title = "唱腔预设：元气强起音",
+                .Category = "零体积唱腔预设",
+                .Description = "收紧气声与起音过渡，并在字头加入轻微上扬冲击。"
             }
         }
     End Function
@@ -112,7 +136,70 @@ Public NotInheritable Class OfficialPackPlugin
                 TransposeLyric(host, targetLyricId, -1)
             Case "quantize_quarter"
                 QuantizeLyric(host, targetLyricId, 0.25)
+            Case "style_portamento_vibrato"
+                ApplyVocalStyle(host, targetLyricId, "portamento_vibrato", "自然滑音 + 尾音颤音")
+            Case "style_autotune"
+                ApplyVocalStyle(host, targetLyricId, "autotune", "硬切电音 (Auto-Tune)")
+            Case "style_breathy_ballad"
+                ApplyVocalStyle(host, targetLyricId, "breathy_ballad", "抒情气声")
+            Case "style_energetic_pop"
+                ApplyVocalStyle(host, targetLyricId, "energetic_pop", "元气强起音")
         End Select
+    End Sub
+
+    Private Shared Sub ApplyVocalStyle(host As IPluginHostContext, lyricId As String, styleKey As String, title As String)
+        host.CommitProjectEdit($"官方唱腔预设：{title}", Sub(project)
+                                                      Dim lyric = project.FindLyric(lyricId)
+                                                      If lyric Is Nothing OrElse lyric.Segments.Count = 0 Then Return
+                                                      Dim sorted = lyric.Segments.OrderBy(Function(s) s.BeatStart).ToList()
+                                                      Dim maxBeat = Math.Max(2.0, sorted.Max(Function(s) s.BeatEnd) + 1.0)
+                                                      lyric.PitchRaster.EnsureSize(lyric.PitchRaster.IndexOfBeat(maxBeat) + 1)
+
+                                                      For i = 0 To sorted.Count - 1
+                                                          Dim seg = sorted(i)
+                                                          Dim dur = seg.BeatEnd - seg.BeatStart
+                                                          Dim dstSemi As Double = 0
+                                                          PitchMath.TryParseSemitones(seg.DstPitch, dstSemi)
+
+                                                          Select Case styleKey
+                                                              Case "portamento_vibrato"
+                                                                  seg.Transition = Math.Min(0.22, dur * 0.25)
+                                                                  Dim i0 = lyric.PitchRaster.IndexOfBeat(seg.BeatStart)
+                                                                  Dim i1 = lyric.PitchRaster.IndexOfBeat(seg.BeatEnd)
+                                                                  Dim prevSemi = dstSemi
+                                                                  If i > 0 Then PitchMath.TryParseSemitones(sorted(i - 1).DstPitch, prevSemi)
+                                                                  Dim portLen = Math.Max(1, Math.Min((i1 - i0) \ 3, 20))
+                                                                  For idx = i0 To i1
+                                                                      Dim rel = idx - i0
+                                                                      Dim semi = dstSemi
+                                                                      If rel < portLen Then
+                                                                          Dim t = rel / CDbl(portLen)
+                                                                          semi = prevSemi + (dstSemi - prevSemi) * (t * t * (3 - 2 * t))
+                                                                      ElseIf dur >= 1.25 AndAlso rel > (i1 - i0) \ 2 Then
+                                                                          Dim vibPhase = (lyric.PitchRaster.BeatOfIndex(idx) - seg.BeatStart) * 5.2 * Math.PI * 2.0
+                                                                          semi += 0.35 * Math.Sin(vibPhase)
+                                                                      End If
+                                                                      lyric.PitchRaster.SetValue(idx, semi)
+                                                                  Next
+                                                              Case "autotune"
+                                                                  seg.Transition = 0.0
+                                                                  seg.BreathyThr = 0.45
+                                                                  lyric.PitchRaster.Paint(seg.BeatStart, seg.BeatEnd, dstSemi)
+                                                              Case "breathy_ballad"
+                                                                  seg.Transition = Math.Min(0.32, dur * 0.35)
+                                                                  seg.BreathyThr = 1.65
+                                                              Case "energetic_pop"
+                                                                  seg.Transition = Math.Min(0.08, dur * 0.12)
+                                                                  seg.BreathyThr = 0.70
+                                                                  Dim i0 = lyric.PitchRaster.IndexOfBeat(seg.BeatStart)
+                                                                  Dim iEndHead = Math.Min(lyric.PitchRaster.IndexOfBeat(seg.BeatEnd), i0 + 10)
+                                                                  For idx = i0 To iEndHead
+                                                                      Dim t = (idx - i0) / CDbl(Math.Max(1, iEndHead - i0))
+                                                                      lyric.PitchRaster.SetValue(idx, dstSemi - 0.65 * (1.0 - t))
+                                                                  Next
+                                                          End Select
+                                                      Next
+                                                  End Sub)
     End Sub
 
     Private Shared Sub TransposeLyric(host As IPluginHostContext, lyricId As String, deltaSemitones As Integer)
@@ -580,6 +667,18 @@ Public NotInheritable Class OfficialPackPlugin
                 .Filter = "标准 MIDI 文件 (*.mid)|*.mid"
             },
             New FileFormatDescriptor With {
+                .Id = "lrc",
+                .Name = "LRC 时间轴歌词 (*.lrc)",
+                .Extension = ".lrc",
+                .Filter = "LRC 歌词文件 (*.lrc)|*.lrc"
+            },
+            New FileFormatDescriptor With {
+                .Id = "vsqx",
+                .Name = "Vocaloid VSQX 工程 (*.vsqx)",
+                .Extension = ".vsqx",
+                .Filter = "Vocaloid VSQX 文件 (*.vsqx)|*.vsqx"
+            },
+            New FileFormatDescriptor With {
                 .Id = "vbn_notes",
                 .Name = "VocalB1 音符简表 (*.vbn.json)",
                 .Extension = ".vbn.json",
@@ -599,6 +698,11 @@ Public NotInheritable Class OfficialPackPlugin
                 Return UstMidiInterop.ImportUst(filePath)
             Case "midi"
                 Return UstMidiInterop.ImportMidi(filePath)
+            Case "lrc"
+                Dim bpm = If(host?.CurrentProject IsNot Nothing, host.CurrentProject.Bpm, 120.0)
+                Return UstMidiInterop.ImportLrc(filePath, bpm)
+            Case "vsqx"
+                Return UstMidiInterop.ImportVsqx(filePath)
         End Select
 
         Using doc = JsonDocument.Parse(File.ReadAllText(filePath))

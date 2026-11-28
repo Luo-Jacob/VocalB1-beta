@@ -1,6 +1,7 @@
 Imports System.Globalization
 Imports System.Runtime.InteropServices
 Imports System.Windows
+Imports System.Windows.Controls
 Imports System.Windows.Input
 Imports System.Windows.Interop
 Imports System.Windows.Media
@@ -254,6 +255,45 @@ Namespace Controls
             NameOf(PlayheadBeat), GetType(Double?), GetType(PianoRollView),
             New FrameworkPropertyMetadata(CType(Nothing, Double?), FrameworkPropertyMetadataOptions.AffectsRender Or FrameworkPropertyMetadataOptions.BindsTwoWayByDefault, AddressOf OnPlayheadChanged))
 
+        Public Shared ReadOnly LoopEnabledProperty As DependencyProperty = DependencyProperty.Register(
+            NameOf(LoopEnabled), GetType(Boolean), GetType(PianoRollView),
+            New FrameworkPropertyMetadata(False, FrameworkPropertyMetadataOptions.AffectsRender))
+
+        Public Shared ReadOnly LoopStartBeatProperty As DependencyProperty = DependencyProperty.Register(
+            NameOf(LoopStartBeat), GetType(Double), GetType(PianoRollView),
+            New FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.AffectsRender))
+
+        Public Shared ReadOnly LoopEndBeatProperty As DependencyProperty = DependencyProperty.Register(
+            NameOf(LoopEndBeat), GetType(Double), GetType(PianoRollView),
+            New FrameworkPropertyMetadata(5.0, FrameworkPropertyMetadataOptions.AffectsRender))
+
+        Public Property LoopEnabled As Boolean
+            Get
+                Return CBool(GetValue(LoopEnabledProperty))
+            End Get
+            Set(value As Boolean)
+                SetValue(LoopEnabledProperty, value)
+            End Set
+        End Property
+
+        Public Property LoopStartBeat As Double
+            Get
+                Return CDbl(GetValue(LoopStartBeatProperty))
+            End Get
+            Set(value As Double)
+                SetValue(LoopStartBeatProperty, value)
+            End Set
+        End Property
+
+        Public Property LoopEndBeat As Double
+            Get
+                Return CDbl(GetValue(LoopEndBeatProperty))
+            End Get
+            Set(value As Double)
+                SetValue(LoopEndBeatProperty, value)
+            End Set
+        End Property
+
         Public Property Lyric As LyricDocument
             Get
                 Return CType(GetValue(LyricProperty), LyricDocument)
@@ -400,6 +440,8 @@ Namespace Controls
         Public Event PlayheadGrabbed As EventHandler
         Public Event NoteAddRequested As EventHandler(Of NoteAddEventArgs)
         Public Event NoteDrawRequested As EventHandler(Of NoteDrawEventArgs)
+        Public Event PitchPreviewRequested As EventHandler(Of Integer)
+        Public Event LoopRegionRequested As EventHandler(Of Tuple(Of Double, Double))
 
         Private Shared Sub OnPlayheadChanged(d As DependencyObject, e As DependencyPropertyChangedEventArgs)
             Dim view = TryCast(d, PianoRollView)
@@ -453,6 +495,18 @@ Namespace Controls
             DrawPitchRows(dc, layout, dpi)
             DrawLeftPadding(dc, layout)
             DrawBeats(dc, layout, dpi)
+            If LoopEnabled AndAlso LoopEndBeat > LoopStartBeat Then
+                Dim lx0 = Math.Max(layout.Plot.Left, layout.X(LoopStartBeat))
+                Dim lx1 = Math.Min(layout.Plot.Right, layout.X(LoopEndBeat))
+                If lx1 > lx0 Then
+                    Dim loopBrush = New SolidColorBrush(Color.FromArgb(26, 78, 201, 176))
+                    loopBrush.Freeze()
+                    dc.DrawRectangle(loopBrush, Nothing, New Rect(lx0, layout.Plot.Top, lx1 - lx0, layout.Plot.Height))
+                    Dim barBrush = New SolidColorBrush(Color.FromArgb(145, 78, 201, 176))
+                    barBrush.Freeze()
+                    dc.DrawRectangle(barBrush, Nothing, New Rect(lx0, 2, lx1 - lx0, 4))
+                End If
+            End If
             DrawBgmLane(dc, layout, dpi)
             DrawNotes(dc, layout, segments, dpi)
             DrawRests(dc, layout, dpi)
@@ -1118,6 +1172,13 @@ Namespace Controls
             If layout Is Nothing Then Return
 
             Dim position = e.GetPosition(Me)
+            If position.X < GutterWidth AndAlso position.Y >= layout.Plot.Top AndAlso position.Y <= layout.Plot.Bottom Then
+                Dim clickedSemi = Math.Clamp(layout.SemitoneAt(position.Y), layout.Low, layout.High)
+                RaiseEvent PitchPreviewRequested(Me, clickedSemi)
+                e.Handled = True
+                Return
+            End If
+
             If IsInLeftPadding(layout, position) Then
                 e.Handled = True
                 Return
@@ -1386,8 +1447,12 @@ Namespace Controls
                 If beatDelta < minDelta Then beatDelta = minDelta
             End If
 
+            Dim prevSemiDelta = _drag.SemitoneDelta
             _drag.BeatDelta = beatDelta
             _drag.SemitoneDelta = semitoneDelta
+            If _drag.Kind = DragKind.Note AndAlso semitoneDelta <> prevSemiDelta Then
+                RaiseEvent PitchPreviewRequested(Me, _drag.OriginalSemitone + semitoneDelta)
+            End If
 
             Dim moved As Boolean = False
             Select Case _drag.Kind
@@ -1617,6 +1682,15 @@ Namespace Controls
             Dim semitone = Math.Clamp(layout.SemitoneAt(position.Y), layout.Low, layout.High)
 
             If Mode = PianoRollMode.Notes Then
+                Dim hitIdx = HitNote(layout, position)
+                If hitIdx >= 0 AndAlso Lyric IsNot Nothing AndAlso hitIdx < Lyric.Segments.Count Then
+                    SetSingleNoteSelection(hitIdx)
+                    ShowNoteContextMenu(Lyric.Segments(hitIdx))
+                    Focus()
+                    InvalidateVisual()
+                    e.Handled = True
+                    Return
+                End If
                 RaiseEvent NoteAddRequested(Me, New NoteAddEventArgs(Snap(rawBeat), semitone))
             Else
                 BeginPitchBrush(rawBeat, layout.SemitoneAtFine(position.Y), layout.Low, layout.High)
@@ -1625,6 +1699,42 @@ Namespace Controls
             Focus()
             InvalidateVisual()
             e.Handled = True
+        End Sub
+
+        Private Sub ShowNoteContextMenu(seg As VoiceSegment)
+            Dim menu = New ContextMenu()
+            Dim addMenuItem = Sub(header As String, act As Action)
+                                  Dim item = New MenuItem With {.Header = header}
+                                  AddHandler item.Click, Sub() act()
+                                  menu.Items.Add(item)
+                              End Sub
+
+            addMenuItem("上移 1 半音", Sub()
+                                         RaiseEvent EditStarted(Me, EventArgs.Empty)
+                                         Dim semi = SemitoneOf(seg.DstPitch) + 1
+                                         seg.DstPitch = PitchMath.ToPitchName(semi)
+                                         RaiseEvent PitchPreviewRequested(Me, semi)
+                                         RaiseEvent EditCommitted(Me, EventArgs.Empty)
+                                         InvalidateVisual()
+                                     End Sub)
+            addMenuItem("下移 1 半音", Sub()
+                                         RaiseEvent EditStarted(Me, EventArgs.Empty)
+                                         Dim semi = SemitoneOf(seg.DstPitch) - 1
+                                         seg.DstPitch = PitchMath.ToPitchName(semi)
+                                         RaiseEvent PitchPreviewRequested(Me, semi)
+                                         RaiseEvent EditCommitted(Me, EventArgs.Empty)
+                                         InvalidateVisual()
+                                     End Sub)
+            addMenuItem("设为循环区间", Sub()
+                                           RaiseEvent LoopRegionRequested(Me, Tuple.Create(seg.BeatStart, seg.BeatEnd))
+                                       End Sub)
+            menu.Items.Add(New Separator())
+            addMenuItem("删除选中音符 (Delete)", Sub()
+                                                DeleteSelection()
+                                            End Sub)
+
+            menu.PlacementTarget = Me
+            menu.IsOpen = True
         End Sub
 
         Protected Overrides Sub OnMouseRightButtonUp(e As MouseButtonEventArgs)

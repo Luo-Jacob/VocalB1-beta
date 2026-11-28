@@ -16,19 +16,69 @@ namespace VocalB1.Core.Models;
 public sealed class VoicebankSampleResolver
 {
     private readonly Dictionary<string, string> _byLabel;
+    private readonly Dictionary<string, OtoEntry> _otoByAlias;
+    private readonly Dictionary<string, OtoEntry> _otoByPath;
 
     public VoicebankSampleResolver(string voicebankRoot)
     {
         VoicebankRoot = voicebankRoot;
         _byLabel = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        _otoByAlias = new Dictionary<string, OtoEntry>(StringComparer.OrdinalIgnoreCase);
+        _otoByPath = new Dictionary<string, OtoEntry>(StringComparer.OrdinalIgnoreCase);
+
         if (Directory.Exists(voicebankRoot))
         {
             foreach (var entry in LibraryScanner.Scan(voicebankRoot))
                 _byLabel.TryAdd(entry.DisplayName, entry.Path);
+
+            LoadOtoDirectory(voicebankRoot);
+            foreach (var subDir in Directory.GetDirectories(voicebankRoot))
+                LoadOtoDirectory(subDir);
+        }
+    }
+
+    private void LoadOtoDirectory(string dir)
+    {
+        var otoPath = Path.Combine(dir, "oto.ini");
+        if (!File.Exists(otoPath))
+            return;
+
+        foreach (var oto in OtoIniParser.ParseFile(otoPath))
+        {
+            if (!File.Exists(oto.FullPath))
+                continue;
+
+            _otoByAlias.TryAdd(oto.Alias, oto);
+            _otoByPath.TryAdd(oto.FullPath, oto);
+            _byLabel.TryAdd(oto.Alias, oto.FullPath);
         }
     }
 
     public string VoicebankRoot { get; }
+
+    public IReadOnlyDictionary<string, OtoEntry> OtoEntries => _otoByAlias;
+
+    public bool TryGetOtoEntry(VoiceSegment segment, out OtoEntry? entry)
+    {
+        foreach (var candidate in Candidates(segment))
+        {
+            if (string.IsNullOrWhiteSpace(candidate))
+                continue;
+            if (_otoByAlias.TryGetValue(candidate, out entry))
+                return true;
+            var trimmed = candidate.TrimStart('_');
+            if (_otoByAlias.TryGetValue(trimmed, out entry))
+                return true;
+            if (_otoByAlias.TryGetValue("- " + trimmed, out entry))
+                return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(segment.Audio) && _otoByPath.TryGetValue(segment.Audio, out entry))
+            return true;
+
+        entry = null;
+        return false;
+    }
 
     public string Resolve(VoiceSegment segment, string singerName, bool resolveFromVoicebank)
     {

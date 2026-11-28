@@ -7,6 +7,15 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#else
+#  include <pthread.h>
+#endif
+
+#if defined(__AVX2__) || (defined(_MSC_VER) && defined(__AVX2__))
+#  include <immintrin.h>
+#  define VB1_HAS_AVX2 1
+#else
+#  define VB1_HAS_AVX2 0
 #endif
 
 #include <math.h>
@@ -44,6 +53,7 @@ static double hann_lut_eval(double t) {
 }
 
 #define VB1_WAV_CACHE_CAP 64
+#define VB1_SEG_CACHE_CAP 128
 
 typedef struct Vb1WavCacheEntry {
     int in_use;
@@ -56,17 +66,53 @@ typedef struct Vb1WavCacheEntry {
     int active_end;
 } Vb1WavCacheEntry;
 
+typedef struct Vb1SegCacheEntry {
+    int in_use;
+    uint64_t hash;
+    int out_len;
+    uint64_t stamp;
+    double* left;
+    double* right;
+} Vb1SegCacheEntry;
+
 static Vb1WavCacheEntry g_wav_cache[VB1_WAV_CACHE_CAP];
-static volatile LONG64 g_wav_cache_clock = 0;
+static Vb1SegCacheEntry g_seg_cache[VB1_SEG_CACHE_CAP];
 static volatile long g_wav_cache_hits = 0;
 #ifdef _WIN32
+static volatile LONG64 g_wav_cache_clock = 0;
+static volatile LONG64 g_seg_cache_clock = 0;
 static SRWLOCK g_wav_cache_lock = SRWLOCK_INIT;
+static SRWLOCK g_seg_cache_lock = SRWLOCK_INIT;
+#  define VB1_LOCK_SHARED(l)    AcquireSRWLockShared(l)
+#  define VB1_UNLOCK_SHARED(l)  ReleaseSRWLockShared(l)
+#  define VB1_LOCK_EXCL(l)      AcquireSRWLockExclusive(l)
+#  define VB1_UNLOCK_EXCL(l)    ReleaseSRWLockExclusive(l)
+#  define VB1_ATOMIC_INC32(p)   InterlockedIncrement(p)
+#  define VB1_ATOMIC_INC64(p)   InterlockedIncrement64(p)
+#else
+static uint64_t g_wav_cache_clock = 0;
+static uint64_t g_seg_cache_clock = 0;
+static pthread_mutex_t g_wav_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_seg_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+#  define VB1_LOCK_SHARED(l)    pthread_mutex_lock(l)
+#  define VB1_UNLOCK_SHARED(l)  pthread_mutex_unlock(l)
+#  define VB1_LOCK_EXCL(l)      pthread_mutex_lock(l)
+#  define VB1_UNLOCK_EXCL(l)    pthread_mutex_unlock(l)
+#  define VB1_ATOMIC_INC32(p)   __sync_add_and_fetch(p, 1)
+#  define VB1_ATOMIC_INC64(p)   __sync_add_and_fetch(p, 1)
 #endif
 
+static uint64_t fnv1a_hash_bytes(uint64_t h, const void* data, size_t len) {
+    const uint8_t* p = (const uint8_t*)data;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 VB1_API void VB1_CALL vb1_clear_wav_cache(void) {
-#ifdef _WIN32
-    AcquireSRWLockExclusive(&g_wav_cache_lock);
-#endif
+    VB1_LOCK_EXCL(&g_wav_cache_lock);
     for (int i = 0; i < VB1_WAV_CACHE_CAP; ++i) {
         if (g_wav_cache[i].in_use && g_wav_cache[i].mono) {
             free(g_wav_cache[i].mono);
@@ -75,9 +121,18 @@ VB1_API void VB1_CALL vb1_clear_wav_cache(void) {
     }
     g_wav_cache_clock = 0;
     g_wav_cache_hits = 0;
-#ifdef _WIN32
-    ReleaseSRWLockExclusive(&g_wav_cache_lock);
-#endif
+    VB1_UNLOCK_EXCL(&g_wav_cache_lock);
+
+    VB1_LOCK_EXCL(&g_seg_cache_lock);
+    for (int i = 0; i < VB1_SEG_CACHE_CAP; ++i) {
+        if (g_seg_cache[i].in_use) {
+            free(g_seg_cache[i].left);
+            free(g_seg_cache[i].right);
+        }
+        memset(&g_seg_cache[i], 0, sizeof(g_seg_cache[i]));
+    }
+    g_seg_cache_clock = 0;
+    VB1_UNLOCK_EXCL(&g_seg_cache_lock);
 }
 
 VB1_API int VB1_CALL vb1_get_wav_cache_hits(void) {
@@ -91,8 +146,11 @@ static FILE* vb1_open_file(const wchar_t* path, const wchar_t* mode) {
     if (_wfopen_s(&fp, path, mode) != 0) return NULL;
     return fp;
 #else
-    (void)mode;
-    return NULL;
+    char path_mb[1024];
+    char mode_mb[16];
+    if (wcstombs(path_mb, path, sizeof(path_mb)) == (size_t)-1) return NULL;
+    if (wcstombs(mode_mb, mode, sizeof(mode_mb)) == (size_t)-1) return NULL;
+    return fopen(path_mb, mode_mb);
 #endif
 }
 
@@ -530,6 +588,50 @@ VB1_API int VB1_CALL vb1_mix_stereo_buffers(
         return -1;
     }
 
+    int all_unity = 1;
+    for (int k = 0; k < track_count; ++k) {
+        if (fabs(input_ratios[k] - 1.0) > 1e-7) {
+            all_unity = 0;
+            break;
+        }
+    }
+
+    if (all_unity) {
+        memset(out_l, 0, (size_t)out_frames * sizeof(double));
+        memset(out_r, 0, (size_t)out_frames * sizeof(double));
+        for (int k = 0; k < track_count; ++k) {
+            int len = input_lengths[k];
+            if (len <= 0 || !inputs_l[k] || !inputs_r[k]) continue;
+            int n = (len < out_frames) ? len : out_frames;
+            const double* il = inputs_l[k];
+            const double* ir = inputs_r[k];
+            int f = 0;
+#if VB1_HAS_AVX2
+            for (; f + 4 <= n; f += 4) {
+                __m256d ol = _mm256_loadu_pd(out_l + f);
+                __m256d or_ = _mm256_loadu_pd(out_r + f);
+                __m256d sl = _mm256_loadu_pd(il + f);
+                __m256d sr_ = _mm256_loadu_pd(ir + f);
+                _mm256_storeu_pd(out_l + f, _mm256_add_pd(ol, sl));
+                _mm256_storeu_pd(out_r + f, _mm256_add_pd(or_, sr_));
+            }
+#endif
+            for (; f < n; ++f) {
+                out_l[f] += il[f];
+                out_r[f] += ir[f];
+            }
+        }
+        for (int f = 0; f < out_frames; ++f) {
+            double sl = out_l[f];
+            double sr_ = out_r[f];
+            if (fabs(sl) > 0.96) sl = tanh(sl);
+            if (fabs(sr_) > 0.96) sr_ = tanh(sr_);
+            out_l[f] = clamp_d(sl, -1.0, 1.0);
+            out_r[f] = clamp_d(sr_, -1.0, 1.0);
+        }
+        return 0;
+    }
+
     for (int f = 0; f < out_frames; ++f) {
         double sum_l = 0.0;
         double sum_r = 0.0;
@@ -548,7 +650,6 @@ VB1_API int VB1_CALL vb1_mix_stereo_buffers(
                 sum_r += inputs_r[k][idx0] + (inputs_r[k][idx0 + 1] - inputs_r[k][idx0]) * frac;
             }
         }
-        // Soft limiter above 0.96
         if (fabs(sum_l) > 0.96) sum_l = tanh(sum_l);
         if (fabs(sum_r) > 0.96) sum_r = tanh(sum_r);
         out_l[f] = clamp_d(sum_l, -1.0, 1.0);
@@ -679,8 +780,7 @@ static int vb1_get_or_load_cached_wav(
     int* out_active_end) {
     if (!wav_path || !out_mono_copy || !out_frames || !out_active_start || !out_active_end) return -1;
 
-#ifdef _WIN32
-    AcquireSRWLockShared(&g_wav_cache_lock);
+    VB1_LOCK_SHARED(&g_wav_cache_lock);
     for (int i = 0; i < VB1_WAV_CACHE_CAP; ++i) {
         if (g_wav_cache[i].in_use
             && g_wav_cache[i].sample_rate == sample_rate
@@ -693,16 +793,15 @@ static int vb1_get_or_load_cached_wav(
                 *out_frames = f;
                 *out_active_start = g_wav_cache[i].active_start;
                 *out_active_end = g_wav_cache[i].active_end;
-                g_wav_cache[i].stamp = (uint64_t)InterlockedIncrement64(&g_wav_cache_clock);
-                InterlockedIncrement(&g_wav_cache_hits);
-                ReleaseSRWLockShared(&g_wav_cache_lock);
+                g_wav_cache[i].stamp = (uint64_t)VB1_ATOMIC_INC64(&g_wav_cache_clock);
+                VB1_ATOMIC_INC32(&g_wav_cache_hits);
+                VB1_UNLOCK_SHARED(&g_wav_cache_lock);
                 return 0;
             }
             break;
         }
     }
-    ReleaseSRWLockShared(&g_wav_cache_lock);
-#endif
+    VB1_UNLOCK_SHARED(&g_wav_cache_lock);
 
     double* raw_mono = NULL;
     int raw_frames = 0;
@@ -737,10 +836,9 @@ static int vb1_get_or_load_cached_wav(
         active_end = src_frames;
     }
 
-#ifdef _WIN32
     size_t path_len = wcslen(wav_path);
     if (path_len < 519) {
-        AcquireSRWLockExclusive(&g_wav_cache_lock);
+        VB1_LOCK_EXCL(&g_wav_cache_lock);
         int victim = -1;
         uint64_t oldest = UINT64_MAX;
         for (int i = 0; i < VB1_WAV_CACHE_CAP; ++i) {
@@ -763,18 +861,17 @@ static int vb1_get_or_load_cached_wav(
                 memcpy(cached_copy, src_mono, (size_t)src_frames * sizeof(double));
                 free(g_wav_cache[victim].mono);
                 g_wav_cache[victim].in_use = 1;
-                wcscpy_s(g_wav_cache[victim].path, 520, wav_path);
+                memcpy(g_wav_cache[victim].path, wav_path, (path_len + 1) * sizeof(wchar_t));
                 g_wav_cache[victim].sample_rate = sample_rate;
-                g_wav_cache[victim].stamp = (uint64_t)InterlockedIncrement64(&g_wav_cache_clock);
+                g_wav_cache[victim].stamp = (uint64_t)VB1_ATOMIC_INC64(&g_wav_cache_clock);
                 g_wav_cache[victim].mono = cached_copy;
                 g_wav_cache[victim].frames = src_frames;
                 g_wav_cache[victim].active_start = active_start;
                 g_wav_cache[victim].active_end = active_end;
             }
         }
-        ReleaseSRWLockExclusive(&g_wav_cache_lock);
+        VB1_UNLOCK_EXCL(&g_wav_cache_lock);
     }
-#endif
 
     *out_mono_copy = src_mono;
     *out_frames = src_frames;
@@ -812,6 +909,488 @@ static inline double biquad_tick(Vb1Biquad* q, double x) {
     return y;
 }
 
+static uint64_t compute_segment_hash(
+    const Vb1SegmentInput* seg,
+    int sample_rate,
+    double bpm,
+    double frame_period,
+    int frame_count,
+    int dst_start,
+    int out_len,
+    double mix_gain,
+    const double* frame_pitch_semitone,
+    const double* frame_formants_hz,
+    const double* frame_breath_gain,
+    const double* spatial_pan,
+    const double* spatial_gain,
+    const double* spatial_cutoff_hz,
+    int has_spatial) {
+    uint64_t h = 14695981039346656037ULL;
+    if (seg->wav_path) {
+        h = fnv1a_hash_bytes(h, seg->wav_path, wcslen(seg->wav_path) * sizeof(wchar_t));
+    }
+    struct {
+        int sample_rate;
+        int out_len;
+        int is_unvoiced;
+        int has_spatial;
+        double bpm;
+        double mix_gain;
+        double dur_beats;
+        double src_pitch;
+        double dst_pitch;
+        double breath_gain;
+        double formant_shift;
+        double transition_beats;
+        double oto_offset_ms;
+        double oto_consonant_ms;
+        double oto_cutoff_ms;
+    } meta = {
+        sample_rate, out_len, seg->is_unvoiced, has_spatial,
+        bpm, mix_gain, seg->beat_end - seg->beat_start,
+        seg->src_pitch_semitone, seg->dst_pitch_semitone,
+        seg->breath_gain, seg->formant_shift, seg->transition_beats,
+        seg->oto_offset_ms, seg->oto_consonant_ms, seg->oto_cutoff_ms
+    };
+    h = fnv1a_hash_bytes(h, &meta, sizeof(meta));
+
+    if (frame_count > 0 && frame_period > 0.0) {
+        int f0 = (int)floor(((double)dst_start / (double)sample_rate) / frame_period);
+        int f1 = (int)floor(((double)(dst_start + out_len - 1) / (double)sample_rate) / frame_period);
+        if (f0 < 0) f0 = 0;
+        if (f1 >= frame_count) f1 = frame_count - 1;
+        if (f1 >= f0) {
+            size_t span = (size_t)(f1 - f0 + 1);
+            if (frame_pitch_semitone) h = fnv1a_hash_bytes(h, frame_pitch_semitone + f0, span * sizeof(double));
+            if (frame_formants_hz) h = fnv1a_hash_bytes(h, frame_formants_hz + f0 * 7, span * 7 * sizeof(double));
+            if (frame_breath_gain) h = fnv1a_hash_bytes(h, frame_breath_gain + f0, span * sizeof(double));
+            if (has_spatial) {
+                if (spatial_pan) h = fnv1a_hash_bytes(h, spatial_pan + f0, span * sizeof(double));
+                if (spatial_gain) h = fnv1a_hash_bytes(h, spatial_gain + f0, span * sizeof(double));
+                if (spatial_cutoff_hz) h = fnv1a_hash_bytes(h, spatial_cutoff_hz + f0, span * sizeof(double));
+            }
+        }
+    }
+    return h;
+}
+
+static int seg_cache_lookup(uint64_t hash, int out_len, double** out_l, double** out_r) {
+    VB1_LOCK_SHARED(&g_seg_cache_lock);
+    for (int i = 0; i < VB1_SEG_CACHE_CAP; ++i) {
+        if (g_seg_cache[i].in_use && g_seg_cache[i].hash == hash && g_seg_cache[i].out_len == out_len) {
+            double* cl = (double*)malloc((size_t)out_len * sizeof(double));
+            double* cr = (double*)malloc((size_t)out_len * sizeof(double));
+            if (cl && cr) {
+                memcpy(cl, g_seg_cache[i].left, (size_t)out_len * sizeof(double));
+                memcpy(cr, g_seg_cache[i].right, (size_t)out_len * sizeof(double));
+                g_seg_cache[i].stamp = (uint64_t)VB1_ATOMIC_INC64(&g_seg_cache_clock);
+                VB1_ATOMIC_INC32(&g_wav_cache_hits);
+                VB1_UNLOCK_SHARED(&g_seg_cache_lock);
+                *out_l = cl;
+                *out_r = cr;
+                return 1;
+            }
+            free(cl);
+            free(cr);
+            break;
+        }
+    }
+    VB1_UNLOCK_SHARED(&g_seg_cache_lock);
+    return 0;
+}
+
+static void seg_cache_store(uint64_t hash, int out_len, const double* l, const double* r) {
+    if (!l || !r || out_len <= 0) return;
+    double* cl = (double*)malloc((size_t)out_len * sizeof(double));
+    double* cr = (double*)malloc((size_t)out_len * sizeof(double));
+    if (!cl || !cr) {
+        free(cl);
+        free(cr);
+        return;
+    }
+    memcpy(cl, l, (size_t)out_len * sizeof(double));
+    memcpy(cr, r, (size_t)out_len * sizeof(double));
+
+    VB1_LOCK_EXCL(&g_seg_cache_lock);
+    int victim = -1;
+    uint64_t oldest = UINT64_MAX;
+    for (int i = 0; i < VB1_SEG_CACHE_CAP; ++i) {
+        if (!g_seg_cache[i].in_use) {
+            victim = i;
+            break;
+        }
+        if (g_seg_cache[i].hash == hash && g_seg_cache[i].out_len == out_len) {
+            victim = i;
+            break;
+        }
+        if (g_seg_cache[i].stamp < oldest) {
+            oldest = g_seg_cache[i].stamp;
+            victim = i;
+        }
+    }
+    if (victim >= 0) {
+        free(g_seg_cache[victim].left);
+        free(g_seg_cache[victim].right);
+        g_seg_cache[victim].in_use = 1;
+        g_seg_cache[victim].hash = hash;
+        g_seg_cache[victim].out_len = out_len;
+        g_seg_cache[victim].stamp = (uint64_t)VB1_ATOMIC_INC64(&g_seg_cache_clock);
+        g_seg_cache[victim].left = cl;
+        g_seg_cache[victim].right = cr;
+    } else {
+        free(cl);
+        free(cr);
+    }
+    VB1_UNLOCK_EXCL(&g_seg_cache_lock);
+}
+
+static int synthesize_single_segment(
+    const Vb1SegmentInput* seg,
+    int s_idx,
+    int sample_rate,
+    double bpm,
+    double frame_period,
+    int frame_count,
+    int total_samples,
+    double mix_gain,
+    const double* frame_pitch_semitone,
+    const double* frame_formants_hz,
+    const double* frame_breath_gain,
+    const double* spatial_pan,
+    const double* spatial_gain,
+    const double* spatial_cutoff_hz,
+    int has_spatial,
+    double* out_left,
+    double* out_right) {
+    if (!seg || !seg->wav_path || seg->beat_end <= seg->beat_start) return 0;
+
+    const double sec_per_beat = 60.0 / bpm;
+    int dst_start = (int)llround(fmax(0.0, seg->beat_start - 1.0) * sec_per_beat * (double)sample_rate);
+    int dst_end = (int)llround(fmax(0.0, seg->beat_end - 1.0) * sec_per_beat * (double)sample_rate);
+    if (dst_start < 0) dst_start = 0;
+    if (dst_end > total_samples) dst_end = total_samples;
+    int out_len = dst_end - dst_start;
+    if (out_len <= 16) return 0;
+
+    uint64_t seg_hash = compute_segment_hash(
+        seg, sample_rate, bpm, frame_period, frame_count, dst_start, out_len, mix_gain,
+        frame_pitch_semitone, frame_formants_hz, frame_breath_gain,
+        spatial_pan, spatial_gain, spatial_cutoff_hz, has_spatial);
+
+    double* cached_l = NULL;
+    double* cached_r = NULL;
+    if (seg_cache_lookup(seg_hash, out_len, &cached_l, &cached_r)) {
+        int i = 0;
+#if VB1_HAS_AVX2
+        for (; i + 4 <= out_len; i += 4) {
+            __m256d ol = _mm256_loadu_pd(out_left + dst_start + i);
+            __m256d or_ = _mm256_loadu_pd(out_right + dst_start + i);
+            __m256d cl = _mm256_loadu_pd(cached_l + i);
+            __m256d cr = _mm256_loadu_pd(cached_r + i);
+            _mm256_storeu_pd(out_left + dst_start + i, _mm256_add_pd(ol, cl));
+            _mm256_storeu_pd(out_right + dst_start + i, _mm256_add_pd(or_, cr));
+        }
+#endif
+        for (; i < out_len; ++i) {
+            out_left[dst_start + i] += cached_l[i];
+            out_right[dst_start + i] += cached_r[i];
+        }
+        free(cached_l);
+        free(cached_r);
+        return 0;
+    }
+
+    double* src_mono = NULL;
+    int src_frames = 0;
+    int active_start = 0;
+    int active_end = 0;
+    if (vb1_get_or_load_cached_wav(seg->wav_path, sample_rate, &src_mono, &src_frames, &active_start, &active_end) != 0) {
+        return 0;
+    }
+
+    // Apply oto.ini offset / cutoff if supplied
+    if (seg->oto_offset_ms > 0.0 || seg->oto_cutoff_ms != 0.0) {
+        int o_start = (int)llround(fmax(0.0, seg->oto_offset_ms) * 0.001 * (double)sample_rate);
+        if (o_start < src_frames - 32) active_start = o_start;
+        if (seg->oto_cutoff_ms < 0.0) {
+            int o_end = active_start + (int)llround((-seg->oto_cutoff_ms) * 0.001 * (double)sample_rate);
+            if (o_end > active_start + 32 && o_end <= src_frames) active_end = o_end;
+        } else if (seg->oto_cutoff_ms > 0.0) {
+            int o_end = src_frames - (int)llround(seg->oto_cutoff_ms * 0.001 * (double)sample_rate);
+            if (o_end > active_start + 32 && o_end <= src_frames) active_end = o_end;
+        }
+    }
+
+    int active_len = active_end - active_start;
+    double* seg_buf = (double*)calloc((size_t)out_len, sizeof(double));
+    double* win_sum = (double*)calloc((size_t)out_len, sizeof(double));
+    double* seg_l = (double*)calloc((size_t)out_len, sizeof(double));
+    double* seg_r = (double*)calloc((size_t)out_len, sizeof(double));
+    if (!seg_buf || !win_sum || !seg_l || !seg_r) {
+        free(seg_buf); free(win_sum); free(seg_l); free(seg_r); free(src_mono);
+        return -4;
+    }
+
+    double src_f0 = 440.0 * pow(2.0, (seg->src_pitch_semitone - 9.0) / 12.0);
+    if (src_f0 < 55.0) src_f0 = 55.0;
+    if (src_f0 > 1200.0) src_f0 = 1200.0;
+    int src_period = (int)llround((double)sample_rate / src_f0);
+    if (src_period < 20) src_period = 20;
+
+    // Protect fixed consonant/plosive attack zone (oto_consonant_ms or ZCR detection)
+    int attack_keep = (seg->oto_consonant_ms > 1.0)
+        ? (int)llround(seg->oto_consonant_ms * 0.001 * (double)sample_rate)
+        : (int)(sample_rate * 0.045);
+    if (seg->oto_consonant_ms <= 1.0 && active_len > (int)(sample_rate * 0.08)) {
+        int probe = (int)(sample_rate * 0.065);
+        if (probe > active_len / 2) probe = active_len / 2;
+        int zc = 0;
+        for (int k = 1; k < probe; ++k) {
+            if ((src_mono[active_start + k] >= 0.0) != (src_mono[active_start + k - 1] >= 0.0)) zc++;
+        }
+        double zcr = (double)zc / (double)probe;
+        if (zcr > 0.14) {
+            attack_keep = (int)(sample_rate * 0.065);
+        }
+    }
+    if (attack_keep > active_len / 2) attack_keep = active_len / 2;
+    if (attack_keep > out_len / 2) attack_keep = out_len / 2;
+
+    // Sustain loop inside vowel steady-state after attack_keep
+    int loop_start = active_start + attack_keep;
+    if (loop_start < active_start + active_len / 5 && seg->oto_consonant_ms <= 1.0) {
+        loop_start = active_start + active_len / 5;
+    }
+    int loop_end = active_end - active_len / 12;
+    if (loop_end - loop_start < src_period * 4) {
+        loop_start = active_start;
+        loop_end = active_end;
+    }
+    int loop_len = loop_end - loop_start;
+    if (loop_len < 32) loop_len = active_len;
+
+    // Copy unvoiced/plosive attack 1:1 with gentle crossfade into PSOLA sustain
+    for (int i = 0; i < attack_keep; ++i) {
+        double w = (i > attack_keep - 128 && attack_keep > 128)
+            ? (double)(attack_keep - i) / 128.0
+            : 1.0;
+        seg_buf[i] += src_mono[active_start + i] * w;
+        win_sum[i] += w;
+    }
+
+    int syn_pos = (attack_keep > 64) ? (attack_keep - 64) : 0;
+    while (syn_pos < out_len) {
+        int global_sample = dst_start + syn_pos;
+        double target_semi = seg->dst_pitch_semitone;
+        if (frame_pitch_semitone && frame_count > 0 && frame_period > 0.0) {
+            int f_idx = (int)floor(((double)global_sample / (double)sample_rate) / frame_period);
+            if (f_idx < 0) f_idx = 0;
+            if (f_idx >= frame_count) f_idx = frame_count - 1;
+            target_semi = frame_pitch_semitone[f_idx];
+        }
+
+        double target_f0 = 440.0 * pow(2.0, (target_semi - 9.0) / 12.0);
+        if (target_f0 < 55.0) target_f0 = 55.0;
+        if (target_f0 > 1400.0) target_f0 = 1400.0;
+        if (seg->is_unvoiced) target_f0 = src_f0;
+
+        int syn_period = (int)llround((double)sample_rate / target_f0);
+        if (syn_period < 18) syn_period = 18;
+        if (syn_period > sample_rate / 40) syn_period = sample_rate / 40;
+
+        int grain_half = syn_period;
+        int min_grain = (int)(sample_rate * 0.006);
+        if (grain_half < min_grain) grain_half = min_grain;
+        int grain_len = grain_half * 2 + 1;
+
+        double sustain_progress = (double)fmax(0, syn_pos - attack_keep) / (double)(out_len - attack_keep + 1);
+        double ping_pong = fmod(sustain_progress * (double)(out_len) / (double)loop_len, 2.0);
+        double offset_ratio = (ping_pong <= 1.0) ? ping_pong : (2.0 - ping_pong);
+        int ana_center = loop_start + (int)llround(offset_ratio * (double)(loop_len - 1));
+
+        int search_r = src_period / 2;
+        int best_c = ana_center;
+        double best_pk = -1.0;
+        for (int k = -search_r; k <= search_r; ++k) {
+            int p = ana_center + k;
+            if (p >= active_start && p < active_end) {
+                double v = src_mono[p];
+                if (v > best_pk) {
+                    best_pk = v;
+                    best_c = p;
+                }
+            }
+        }
+        ana_center = best_c;
+
+        const double inv_grain = 1.0 / (double)(grain_len - 1);
+        for (int g = 0; g < grain_len; ++g) {
+            int out_i = syn_pos - grain_half + g;
+            if (out_i < 0 || out_i >= out_len) continue;
+            int in_i = ana_center - grain_half + g;
+            if (in_i < active_start) in_i = active_start;
+            if (in_i >= active_end) in_i = active_end - 1;
+            double w = hann_lut_eval((double)g * inv_grain);
+            seg_buf[out_i] += src_mono[in_i] * w;
+            win_sum[out_i] += w;
+        }
+
+        syn_pos += syn_period;
+    }
+
+    uint32_t rng = 0x12345678u ^ (uint32_t)(s_idx * 2654435761u);
+    double lp_breath = 0.0;
+    double hp_prev = 0.0;
+    double env_follow = 0.0;
+    double spatial_lp = 0.0;
+    double formant_scale = pow(2.0, clamp_d(seg->formant_shift, -12.0, 12.0) / 12.0);
+    Vb1Biquad formant_eq[7];
+    memset(formant_eq, 0, sizeof(formant_eq));
+    static const double kFormantGainsDb[7] = { 4.2, 4.0, 3.5, 2.4, 1.8, 1.4, 1.0 };
+    static const double kFormantQs[7] = { 4.2, 4.8, 5.2, 5.5, 6.0, 6.0, 6.0 };
+    for (int b = 0; b < 7; ++b) {
+        biquad_set_peaking(&formant_eq[b], kDefaultFormantsHz[b] * formant_scale, (double)sample_rate, kFormantQs[b], kFormantGainsDb[b]);
+    }
+    int last_f_idx = -1;
+
+    int fade_len = (int)(sample_rate * 0.015);
+    if (fade_len > out_len / 5) fade_len = out_len / 5;
+
+    for (int i = 0; i < out_len; ++i) {
+        double dry = (win_sum[i] > 1e-6) ? (seg_buf[i] / win_sum[i]) : 0.0;
+
+        int global_sample = dst_start + i;
+        int f_idx = 0;
+        if (frame_count > 0 && frame_period > 0.0) {
+            f_idx = (int)floor(((double)global_sample / (double)sample_rate) / frame_period);
+            if (f_idx < 0) f_idx = 0;
+            if (f_idx >= frame_count) f_idx = frame_count - 1;
+        }
+
+        if (frame_formants_hz && frame_count > 0 && f_idx != last_f_idx) {
+            const double* ff = &frame_formants_hz[f_idx * 7];
+            for (int b = 0; b < 7; ++b) {
+                double target_hz = (ff[b] > 80.0) ? (ff[b] * formant_scale) : (kDefaultFormantsHz[b] * formant_scale);
+                biquad_set_peaking(&formant_eq[b], target_hz, (double)sample_rate, kFormantQs[b], kFormantGainsDb[b]);
+            }
+            last_f_idx = f_idx;
+        }
+
+        double val = dry;
+        if (frame_formants_hz && frame_count > 0) {
+            double shaped = dry;
+            for (int b = 0; b < 7; ++b) {
+                shaped = biquad_tick(&formant_eq[b], shaped);
+            }
+            val = 0.55 * dry + 0.45 * clamp_d(shaped, -2.5, 2.5);
+        }
+
+        env_follow += 0.01 * (fabs(dry) - env_follow);
+        double b_gain = seg->breath_gain;
+        if (frame_breath_gain && frame_count > 0) b_gain = frame_breath_gain[f_idx];
+        if (b_gain > 0.05) {
+            double noise = ((double)(xorshift32(&rng) & 0xFFFFu) / 32768.0) - 1.0;
+            lp_breath += 0.42 * (noise - lp_breath);
+            double air = lp_breath - hp_prev;
+            hp_prev += 0.22 * (lp_breath - hp_prev);
+            double amp = env_follow * 0.075 * clamp_d(b_gain, 0.0, 3.0);
+            val += air * amp;
+        }
+
+        double env = 1.0;
+        if (fade_len > 0) {
+            if (i < fade_len) env *= (double)i / (double)fade_len;
+            if (out_len - 1 - i < fade_len) env *= (double)(out_len - 1 - i) / (double)fade_len;
+        }
+        val *= env * mix_gain;
+
+        double pan = 0.0;
+        double s_gain = 1.0;
+        if (has_spatial && spatial_pan && spatial_gain && frame_count > 0) {
+            pan = clamp_d(spatial_pan[f_idx], -1.0, 1.0);
+            s_gain = clamp_d(spatial_gain[f_idx], 0.0, 2.0);
+            if (spatial_cutoff_hz && spatial_cutoff_hz[f_idx] > 200.0 && spatial_cutoff_hz[f_idx] < 19500.0) {
+                double alpha = clamp_d((2.0 * M_PI * spatial_cutoff_hz[f_idx]) / (double)sample_rate, 0.02, 0.98);
+                spatial_lp += alpha * (val - spatial_lp);
+                val = spatial_lp;
+            } else {
+                spatial_lp = val;
+            }
+        }
+        double angle = (pan + 1.0) * 0.25 * M_PI;
+        seg_l[i] = val * s_gain * cos(angle);
+        seg_r[i] = val * s_gain * sin(angle);
+    }
+
+    seg_cache_store(seg_hash, out_len, seg_l, seg_r);
+
+    int i = 0;
+#if VB1_HAS_AVX2
+    for (; i + 4 <= out_len; i += 4) {
+        __m256d ol = _mm256_loadu_pd(out_left + dst_start + i);
+        __m256d or_ = _mm256_loadu_pd(out_right + dst_start + i);
+        __m256d sl = _mm256_loadu_pd(seg_l + i);
+        __m256d sr_ = _mm256_loadu_pd(seg_r + i);
+        _mm256_storeu_pd(out_left + dst_start + i, _mm256_add_pd(ol, sl));
+        _mm256_storeu_pd(out_right + dst_start + i, _mm256_add_pd(or_, sr_));
+    }
+#endif
+    for (; i < out_len; ++i) {
+        out_left[dst_start + i] += seg_l[i];
+        out_right[dst_start + i] += seg_r[i];
+    }
+
+    free(seg_buf);
+    free(win_sum);
+    free(seg_l);
+    free(seg_r);
+    free(src_mono);
+    return 0;
+}
+
+#ifdef _WIN32
+typedef struct Vb1RenderWorkerCtx {
+    int worker_id;
+    int worker_count;
+    int sample_rate;
+    double bpm;
+    double frame_period;
+    int frame_count;
+    int total_samples;
+    double mix_gain;
+    const Vb1SegmentInput* segments;
+    int segment_count;
+    const double* frame_pitch_semitone;
+    const double* frame_formants_hz;
+    const double* frame_breath_gain;
+    const double* spatial_pan;
+    const double* spatial_gain;
+    const double* spatial_cutoff_hz;
+    int has_spatial;
+    double* out_left;
+    double* out_right;
+    int rc;
+} Vb1RenderWorkerCtx;
+
+static DWORD WINAPI vb1_render_worker_proc(LPVOID param) {
+    Vb1RenderWorkerCtx* ctx = (Vb1RenderWorkerCtx*)param;
+    ctx->rc = 0;
+    for (int s = ctx->worker_id; s < ctx->segment_count; s += ctx->worker_count) {
+        int r = synthesize_single_segment(
+            &ctx->segments[s], s, ctx->sample_rate, ctx->bpm, ctx->frame_period,
+            ctx->frame_count, ctx->total_samples, ctx->mix_gain,
+            ctx->frame_pitch_semitone, ctx->frame_formants_hz, ctx->frame_breath_gain,
+            ctx->spatial_pan, ctx->spatial_gain, ctx->spatial_cutoff_hz, ctx->has_spatial,
+            ctx->out_left, ctx->out_right);
+        if (r != 0) {
+            ctx->rc = r;
+            return 0;
+        }
+    }
+    return 0;
+}
+#endif
+
 VB1_API int VB1_CALL vb1_render_singer(
     int sample_rate,
     double bpm,
@@ -841,221 +1420,111 @@ VB1_API int VB1_CALL vb1_render_singer(
     memset(out_right, 0, (size_t)total_samples * sizeof(double));
     if (!segments || segment_count <= 0) return 0;
 
-    const double sec_per_beat = 60.0 / bpm;
-    uint32_t rng = 0x12345678u;
+    int used_mt = 0;
+#ifdef _WIN32
+    if (segment_count >= 2 && total_samples <= 44100 * 600) {
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        int threads = (int)si.dwNumberOfProcessors;
+        if (threads < 1) threads = 1;
+        if (threads > 8) threads = 8;
+        if (threads > segment_count) threads = segment_count;
 
-    for (int s_idx = 0; s_idx < segment_count; ++s_idx) {
-        const Vb1SegmentInput* seg = &segments[s_idx];
-        if (!seg->wav_path || seg->beat_end <= seg->beat_start) continue;
-
-        double* src_mono = NULL;
-        int src_frames = 0;
-        int active_start = 0;
-        int active_end = 0;
-        if (vb1_get_or_load_cached_wav(seg->wav_path, sample_rate, &src_mono, &src_frames, &active_start, &active_end) != 0) {
-            continue;
-        }
-
-        int dst_start = (int)llround(fmax(0.0, seg->beat_start - 1.0) * sec_per_beat * (double)sample_rate);
-        int dst_end = (int)llround(fmax(0.0, seg->beat_end - 1.0) * sec_per_beat * (double)sample_rate);
-        if (dst_start < 0) dst_start = 0;
-        if (dst_end > total_samples) dst_end = total_samples;
-        int out_len = dst_end - dst_start;
-        if (out_len <= 16) {
-            free(src_mono);
-            continue;
-        }
-
-        int active_len = active_end - active_start;
-
-        double* seg_buf = (double*)calloc((size_t)out_len, sizeof(double));
-        double* win_sum = (double*)calloc((size_t)out_len, sizeof(double));
-        if (!seg_buf || !win_sum) {
-            free(seg_buf);
-            free(win_sum);
-            free(src_mono);
-            return -4;
-        }
-
-        double src_f0 = 440.0 * pow(2.0, (seg->src_pitch_semitone - 9.0) / 12.0);
-        if (src_f0 < 55.0) src_f0 = 55.0;
-        if (src_f0 > 1200.0) src_f0 = 1200.0;
-
-        int src_period = (int)llround((double)sample_rate / src_f0);
-        if (src_period < 20) src_period = 20;
-
-        // Sustain loop window inside active sample
-        int loop_start = active_start + active_len / 5;
-        int loop_end = active_end - active_len / 10;
-        if (loop_end - loop_start < src_period * 4) {
-            loop_start = active_start;
-            loop_end = active_end;
-        }
-        int loop_len = loop_end - loop_start;
-        if (loop_len < 32) loop_len = active_len;
-
-        // Overlap-add PSOLA synthesis cursor across out_len
-        int attack_keep = (int)(sample_rate * 0.045);
-        if (attack_keep > active_len / 3) attack_keep = active_len / 3;
-        if (attack_keep > out_len / 3) attack_keep = out_len / 3;
-
-        int syn_pos = 0;
-        while (syn_pos < out_len) {
-            int global_sample = dst_start + syn_pos;
-            double target_semi = seg->dst_pitch_semitone;
-            if (frame_pitch_semitone && frame_count > 0 && frame_period > 0.0) {
-                int f_idx = (int)floor(((double)global_sample / (double)sample_rate) / frame_period);
-                if (f_idx < 0) f_idx = 0;
-                if (f_idx >= frame_count) f_idx = frame_count - 1;
-                target_semi = frame_pitch_semitone[f_idx];
+        if (threads >= 2) {
+            Vb1RenderWorkerCtx ctx[8];
+            HANDLE handles[8];
+            memset(ctx, 0, sizeof(ctx));
+            int alloc_ok = 1;
+            ctx[0].out_left = out_left;
+            ctx[0].out_right = out_right;
+            for (int w = 1; w < threads; ++w) {
+                ctx[w].out_left = (double*)calloc((size_t)total_samples, sizeof(double));
+                ctx[w].out_right = (double*)calloc((size_t)total_samples, sizeof(double));
+                if (!ctx[w].out_left || !ctx[w].out_right) {
+                    alloc_ok = 0;
+                    break;
+                }
             }
 
-            double target_f0 = 440.0 * pow(2.0, (target_semi - 9.0) / 12.0);
-            if (target_f0 < 55.0) target_f0 = 55.0;
-            if (target_f0 > 1400.0) target_f0 = 1400.0;
-            if (seg->is_unvoiced) target_f0 = src_f0;
+            if (alloc_ok) {
+                used_mt = 1;
+                for (int w = 0; w < threads; ++w) {
+                    ctx[w].worker_id = w;
+                    ctx[w].worker_count = threads;
+                    ctx[w].sample_rate = sample_rate;
+                    ctx[w].bpm = bpm;
+                    ctx[w].frame_period = frame_period;
+                    ctx[w].frame_count = frame_count;
+                    ctx[w].total_samples = total_samples;
+                    ctx[w].mix_gain = mix_gain;
+                    ctx[w].segments = segments;
+                    ctx[w].segment_count = segment_count;
+                    ctx[w].frame_pitch_semitone = frame_pitch_semitone;
+                    ctx[w].frame_formants_hz = frame_formants_hz;
+                    ctx[w].frame_breath_gain = frame_breath_gain;
+                    ctx[w].spatial_pan = spatial_pan;
+                    ctx[w].spatial_gain = spatial_gain;
+                    ctx[w].spatial_cutoff_hz = spatial_cutoff_hz;
+                    ctx[w].has_spatial = has_spatial;
+                    handles[w] = (w == 0) ? NULL : CreateThread(NULL, 0, vb1_render_worker_proc, &ctx[w], 0, NULL);
+                }
 
-            int syn_period = (int)llround((double)sample_rate / target_f0);
-            if (syn_period < 18) syn_period = 18;
-            if (syn_period > sample_rate / 40) syn_period = sample_rate / 40;
-
-            int grain_half = syn_period;
-            int min_grain = (int)(sample_rate * 0.006);
-            if (grain_half < min_grain) grain_half = min_grain;
-            int grain_len = grain_half * 2 + 1;
-
-            int ana_center;
-            if (syn_pos < attack_keep) {
-                ana_center = active_start + syn_pos;
-            } else {
-                double sustain_progress = (double)(syn_pos - attack_keep) / (double)(out_len - attack_keep + 1);
-                double ping_pong = fmod(sustain_progress * (double)(out_len) / (double)loop_len, 2.0);
-                double offset_ratio = (ping_pong <= 1.0) ? ping_pong : (2.0 - ping_pong);
-                ana_center = loop_start + (int)llround(offset_ratio * (double)(loop_len - 1));
-            }
-            // Snap analysis center near a local positive peak for cleaner phase coherence
-            int search_r = src_period / 2;
-            int best_c = ana_center;
-            double best_pk = -1.0;
-            for (int k = -search_r; k <= search_r; ++k) {
-                int p = ana_center + k;
-                if (p >= active_start && p < active_end) {
-                    double v = src_mono[p];
-                    if (v > best_pk) {
-                        best_pk = v;
-                        best_c = p;
+                vb1_render_worker_proc(&ctx[0]);
+                for (int w = 1; w < threads; ++w) {
+                    if (handles[w]) {
+                        WaitForSingleObject(handles[w], INFINITE);
+                        CloseHandle(handles[w]);
+                    } else {
+                        vb1_render_worker_proc(&ctx[w]);
                     }
                 }
-            }
-            ana_center = best_c;
 
-            const double inv_grain = 1.0 / (double)(grain_len - 1);
-            for (int g = 0; g < grain_len; ++g) {
-                int out_i = syn_pos - grain_half + g;
-                if (out_i < 0 || out_i >= out_len) continue;
-                int in_i = ana_center - grain_half + g;
-                if (in_i < active_start) in_i = active_start;
-                if (in_i >= active_end) in_i = active_end - 1;
-                double w = hann_lut_eval((double)g * inv_grain);
-                seg_buf[out_i] += src_mono[in_i] * w;
-                win_sum[out_i] += w;
-            }
-
-            syn_pos += syn_period;
-        }
-
-        double lp_breath = 0.0;
-        double hp_prev = 0.0;
-        double env_follow = 0.0;
-        double spatial_lp = 0.0;
-        double formant_scale = pow(2.0, clamp_d(seg->formant_shift, -12.0, 12.0) / 12.0);
-        Vb1Biquad formant_eq[7];
-        memset(formant_eq, 0, sizeof(formant_eq));
-        static const double kFormantGainsDb[7] = { 4.2, 4.0, 3.5, 2.4, 1.8, 1.4, 1.0 };
-        static const double kFormantQs[7] = { 4.2, 4.8, 5.2, 5.5, 6.0, 6.0, 6.0 };
-        for (int b = 0; b < 7; ++b) {
-            biquad_set_peaking(&formant_eq[b], kDefaultFormantsHz[b] * formant_scale, (double)sample_rate, kFormantQs[b], kFormantGainsDb[b]);
-        }
-        int last_f_idx = -1;
-
-        int fade_len = (int)(sample_rate * 0.015);
-        if (fade_len > out_len / 5) fade_len = out_len / 5;
-
-        for (int i = 0; i < out_len; ++i) {
-            double dry = (win_sum[i] > 1e-6) ? (seg_buf[i] / win_sum[i]) : 0.0;
-
-            int global_sample = dst_start + i;
-            int f_idx = 0;
-            if (frame_count > 0 && frame_period > 0.0) {
-                f_idx = (int)floor(((double)global_sample / (double)sample_rate) / frame_period);
-                if (f_idx < 0) f_idx = 0;
-                if (f_idx >= frame_count) f_idx = frame_count - 1;
-            }
-
-            if (frame_formants_hz && frame_count > 0 && f_idx != last_f_idx) {
-                const double* ff = &frame_formants_hz[f_idx * 7];
-                for (int b = 0; b < 7; ++b) {
-                    double target_hz = (ff[b] > 80.0) ? (ff[b] * formant_scale) : (kDefaultFormantsHz[b] * formant_scale);
-                    biquad_set_peaking(&formant_eq[b], target_hz, (double)sample_rate, kFormantQs[b], kFormantGainsDb[b]);
+                int err = ctx[0].rc;
+                for (int w = 1; w < threads; ++w) {
+                    if (ctx[w].rc != 0 && err == 0) err = ctx[w].rc;
+                    int i = 0;
+#if VB1_HAS_AVX2
+                    for (; i + 4 <= total_samples; i += 4) {
+                        __m256d ol = _mm256_loadu_pd(out_left + i);
+                        __m256d or_ = _mm256_loadu_pd(out_right + i);
+                        __m256d wl = _mm256_loadu_pd(ctx[w].out_left + i);
+                        __m256d wr = _mm256_loadu_pd(ctx[w].out_right + i);
+                        _mm256_storeu_pd(out_left + i, _mm256_add_pd(ol, wl));
+                        _mm256_storeu_pd(out_right + i, _mm256_add_pd(or_, wr));
+                    }
+#endif
+                    for (; i < total_samples; ++i) {
+                        out_left[i] += ctx[w].out_left[i];
+                        out_right[i] += ctx[w].out_right[i];
+                    }
+                    free(ctx[w].out_left);
+                    free(ctx[w].out_right);
                 }
-                last_f_idx = f_idx;
-            }
-
-            double val = dry;
-            if (frame_formants_hz && frame_count > 0) {
-                double shaped = dry;
-                for (int b = 0; b < 7; ++b) {
-                    shaped = biquad_tick(&formant_eq[b], shaped);
-                }
-                // Blend shaped vocal-tract resonance smoothly with dry PSOLA signal
-                val = 0.55 * dry + 0.45 * clamp_d(shaped, -2.5, 2.5);
-            }
-
-            // Airy breathiness controlled by frame_breath_gain (2.5-7 kHz air band)
-            env_follow += 0.01 * (fabs(dry) - env_follow);
-            double b_gain = seg->breath_gain;
-            if (frame_breath_gain && frame_count > 0) b_gain = frame_breath_gain[f_idx];
-            if (b_gain > 0.05) {
-                double noise = ((double)(xorshift32(&rng) & 0xFFFFu) / 32768.0) - 1.0;
-                lp_breath += 0.42 * (noise - lp_breath);
-                double air = lp_breath - hp_prev;
-                hp_prev += 0.22 * (lp_breath - hp_prev);
-                double amp = env_follow * 0.075 * clamp_d(b_gain, 0.0, 3.0);
-                val += air * amp;
-            }
-
-            double env = 1.0;
-            if (fade_len > 0) {
-                if (i < fade_len) env *= (double)i / (double)fade_len;
-                if (out_len - 1 - i < fade_len) env *= (double)(out_len - 1 - i) / (double)fade_len;
-            }
-            val *= env * mix_gain;
-
-            double pan = 0.0;
-            double s_gain = 1.0;
-            if (has_spatial && spatial_pan && spatial_gain && frame_count > 0) {
-                pan = clamp_d(spatial_pan[f_idx], -1.0, 1.0);
-                s_gain = clamp_d(spatial_gain[f_idx], 0.0, 2.0);
-                if (spatial_cutoff_hz && spatial_cutoff_hz[f_idx] > 200.0 && spatial_cutoff_hz[f_idx] < 19500.0) {
-                    double alpha = clamp_d((2.0 * M_PI * spatial_cutoff_hz[f_idx]) / (double)sample_rate, 0.02, 0.98);
-                    spatial_lp += alpha * (val - spatial_lp);
-                    val = spatial_lp;
-                } else {
-                    spatial_lp = val;
+                if (err != 0) return err;
+                if (progress_cb) progress_cb(1.0, "native-c: parallel synthesis complete", user_data);
+            } else {
+                for (int w = 1; w < threads; ++w) {
+                    free(ctx[w].out_left);
+                    free(ctx[w].out_right);
                 }
             }
-            double angle = (pan + 1.0) * 0.25 * M_PI;
-            out_left[global_sample] += val * s_gain * cos(angle);
-            out_right[global_sample] += val * s_gain * sin(angle);
         }
+    }
+#endif
 
-        free(seg_buf);
-        free(win_sum);
-        free(src_mono);
-
-        if (progress_cb) {
-            double pct = (double)(s_idx + 1) / (double)segment_count;
-            progress_cb(pct, "native-c: segment synthesized", user_data);
+    if (!used_mt) {
+        for (int s_idx = 0; s_idx < segment_count; ++s_idx) {
+            int rc = synthesize_single_segment(
+                &segments[s_idx], s_idx, sample_rate, bpm, frame_period,
+                frame_count, total_samples, mix_gain,
+                frame_pitch_semitone, frame_formants_hz, frame_breath_gain,
+                spatial_pan, spatial_gain, spatial_cutoff_hz, has_spatial,
+                out_left, out_right);
+            if (rc != 0) return rc;
+            if (progress_cb) {
+                double pct = (double)(s_idx + 1) / (double)segment_count;
+                progress_cb(pct, "native-c: segment synthesized", user_data);
+            }
         }
     }
 
@@ -1156,4 +1625,254 @@ VB1_API int VB1_CALL vb1_write_wav_stereo(
 
     fclose(fp);
     return 0;
+}
+
+VB1_API int VB1_CALL vb1_process_vocal_bus(
+    double* left,
+    double* right,
+    int frames,
+    int sample_rate,
+    double deesser_amount,
+    double comp_amount,
+    double reverb_wet) {
+    if (!left || !right || frames <= 0 || sample_rate <= 0) return -1;
+
+    deesser_amount = clamp_d(deesser_amount, 0.0, 1.0);
+    comp_amount = clamp_d(comp_amount, 0.0, 1.0);
+    reverb_wet = clamp_d(reverb_wet, 0.0, 0.8);
+
+    // 1. Split-band 5.5kHz De-esser + Soft-knee Vocal Compressor state
+    double de_lp_l = 0.0, de_lp_r = 0.0, de_env = 0.0;
+    double alpha_5k = clamp_d((2.0 * M_PI * 5500.0) / (double)sample_rate, 0.05, 0.9);
+    double comp_env = 0.0;
+
+    // 2. 4-comb + 2-allpass Schroeder Stereo Reverb
+    static const int kCombLens[4] = { 1116, 1188, 1277, 1356 };
+    static const int kApLens[2] = { 225, 556 };
+    double scale = (double)sample_rate / 44100.0;
+    double* comb_l[4] = {0};
+    double* comb_r[4] = {0};
+    double* ap_l[2] = {0};
+    double* ap_r[2] = {0};
+    int c_len[4], c_idx[4] = {0};
+    int a_len[2], a_idx[2] = {0};
+    double comb_lp_l[4] = {0}, comb_lp_r[4] = {0};
+
+    if (reverb_wet > 1e-4) {
+        for (int c = 0; c < 4; ++c) {
+            c_len[c] = (int)(kCombLens[c] * scale) + c * 17;
+            if (c_len[c] < 32) c_len[c] = 32;
+            comb_l[c] = (double*)calloc((size_t)c_len[c], sizeof(double));
+            comb_r[c] = (double*)calloc((size_t)c_len[c] + 23, sizeof(double));
+        }
+        for (int a = 0; a < 2; ++a) {
+            a_len[a] = (int)(kApLens[a] * scale) + a * 11;
+            if (a_len[a] < 16) a_len[a] = 16;
+            ap_l[a] = (double*)calloc((size_t)a_len[a], sizeof(double));
+            ap_r[a] = (double*)calloc((size_t)a_len[a], sizeof(double));
+        }
+    }
+
+    for (int i = 0; i < frames; ++i) {
+        double l = left[i];
+        double r = right[i];
+
+        // De-esser: reduce harsh 5.5kHz+ sibilance bursts
+        if (deesser_amount > 1e-4) {
+            de_lp_l += alpha_5k * (l - de_lp_l);
+            de_lp_r += alpha_5k * (r - de_lp_r);
+            double hi_l = l - de_lp_l;
+            double hi_r = r - de_lp_r;
+            double sib = fmax(fabs(hi_l), fabs(hi_r));
+            de_env += (sib > de_env ? 0.08 : 0.004) * (sib - de_env);
+            double thr = 0.08;
+            if (de_env > thr) {
+                double gr = 1.0 - deesser_amount * clamp_d((de_env - thr) * 3.5, 0.0, 0.72);
+                l = de_lp_l + hi_l * gr;
+                r = de_lp_r + hi_r * gr;
+            }
+        }
+
+        // Compressor: smooth level leveling + makeup gain
+        if (comp_amount > 1e-4) {
+            double pk = fmax(fabs(l), fabs(r));
+            comp_env += (pk > comp_env ? 0.025 : 0.0015) * (pk - comp_env);
+            double thr = 0.22;
+            double gain = 1.0 + comp_amount * 0.28;
+            if (comp_env > thr) {
+                double over = comp_env - thr;
+                double target = thr + over / (1.0 + comp_amount * 3.0);
+                gain *= target / (comp_env + 1e-9);
+            }
+            l *= gain;
+            r *= gain;
+        }
+
+        // Schroeder Stereo Reverb
+        if (reverb_wet > 1e-4 && comb_l[0] && comb_r[0] && ap_l[0] && ap_r[0]) {
+            double dry_m = 0.5 * (l + r);
+            double rev_l = 0.0, rev_r = 0.0;
+            for (int c = 0; c < 4; ++c) {
+                int il = c_idx[c] % c_len[c];
+                int ir = c_idx[c] % (c_len[c] + 23);
+                double dl = comb_l[c][il];
+                double dr = comb_r[c][ir];
+                comb_lp_l[c] = dl * 0.78 + comb_lp_l[c] * 0.22;
+                comb_lp_r[c] = dr * 0.78 + comb_lp_r[c] * 0.22;
+                comb_l[c][il] = dry_m + comb_lp_l[c] * 0.79;
+                comb_r[c][ir] = dry_m + comb_lp_r[c] * 0.79;
+                rev_l += dl;
+                rev_r += dr;
+                c_idx[c]++;
+            }
+            rev_l *= 0.25;
+            rev_r *= 0.25;
+            for (int a = 0; a < 2; ++a) {
+                int ia = a_idx[a] % a_len[a];
+                double bl = ap_l[a][ia];
+                double br = ap_r[a][ia];
+                double nl = bl - 0.5 * rev_l;
+                double nr = br - 0.5 * rev_r;
+                ap_l[a][ia] = rev_l + 0.5 * bl;
+                ap_r[a][ia] = rev_r + 0.5 * br;
+                rev_l = nl;
+                rev_r = nr;
+                a_idx[a]++;
+            }
+            l = l * (1.0 - 0.2 * reverb_wet) + rev_l * reverb_wet;
+            r = r * (1.0 - 0.2 * reverb_wet) + rev_r * reverb_wet;
+        }
+
+        if (fabs(l) > 0.96) l = tanh(l);
+        if (fabs(r) > 0.96) r = tanh(r);
+        left[i] = clamp_d(l, -1.0, 1.0);
+        right[i] = clamp_d(r, -1.0, 1.0);
+    }
+
+    for (int c = 0; c < 4; ++c) { free(comb_l[c]); free(comb_r[c]); }
+    for (int a = 0; a < 2; ++a) { free(ap_l[a]); free(ap_r[a]); }
+    return 0;
+}
+
+VB1_API int VB1_CALL vb1_extract_pitch_track(
+    const wchar_t* wav_path,
+    double frame_period_sec,
+    double* out_f0_hz,
+    double* out_rms,
+    int max_frames,
+    int* out_frame_count) {
+    if (!wav_path || !out_f0_hz || !out_rms || !out_frame_count || max_frames <= 0) return -1;
+    *out_frame_count = 0;
+    if (frame_period_sec <= 0.002) frame_period_sec = 0.01;
+
+    double* mono = NULL;
+    int frames = 0;
+    int sr = 0;
+    int rc = vb1_load_wav_mono(wav_path, &mono, &frames, &sr);
+    if (rc != 0 || !mono || frames < 128) {
+        free(mono);
+        return rc != 0 ? rc : -2;
+    }
+
+    int hop = (int)llround(frame_period_sec * (double)sr);
+    if (hop < 32) hop = 32;
+    int win = (int)(sr * 0.035);
+    if (win < 256) win = 256;
+    if (win > frames) win = frames;
+
+    int max_tau = (int)(sr / 75.0);
+    int min_tau = (int)(sr / 1000.0);
+    if (min_tau < 2) min_tau = 2;
+    if (max_tau >= win / 2) max_tau = win / 2 - 1;
+
+    double* diff = (double*)calloc((size_t)(max_tau + 2), sizeof(double));
+    double* cmndf = (double*)calloc((size_t)(max_tau + 2), sizeof(double));
+    if (!diff || !cmndf) {
+        free(diff); free(cmndf); free(mono);
+        return -4;
+    }
+
+    int count = 0;
+    for (int pos = 0; pos + win <= frames && count < max_frames; pos += hop) {
+        double energy = 0.0;
+        for (int j = 0; j < win; ++j) energy += mono[pos + j] * mono[pos + j];
+        double rms = sqrt(energy / (double)win);
+        out_rms[count] = rms;
+        out_f0_hz[count] = 0.0;
+
+        if (rms >= 0.01 && max_tau > min_tau + 2) {
+            int half = win / 2;
+            for (int tau = 1; tau <= max_tau; ++tau) {
+                double sum = 0.0;
+                for (int j = 0; j < half; ++j) {
+                    double d = mono[pos + j] - mono[pos + j + tau];
+                    sum += d * d;
+                }
+                diff[tau] = sum;
+            }
+            cmndf[0] = 1.0;
+            double running = 0.0;
+            for (int tau = 1; tau <= max_tau; ++tau) {
+                running += diff[tau];
+                cmndf[tau] = (running > 1e-18) ? (diff[tau] * (double)tau / running) : 1.0;
+            }
+            int chosen = -1;
+            double best = 10.0;
+            for (int tau = min_tau; tau <= max_tau; ++tau) {
+                if (cmndf[tau] < 0.24) {
+                    while (tau + 1 <= max_tau && cmndf[tau + 1] < cmndf[tau]) tau++;
+                    chosen = tau;
+                    best = cmndf[tau];
+                    break;
+                }
+                if (cmndf[tau] < best) {
+                    best = cmndf[tau];
+                    chosen = tau;
+                }
+            }
+            if (chosen >= min_tau && best < 0.45) {
+                double f0 = (double)sr / (double)chosen;
+                if (f0 >= 75.0 && f0 <= 1000.0) out_f0_hz[count] = f0;
+            }
+        }
+        count++;
+    }
+
+    *out_frame_count = count;
+    free(diff);
+    free(cmndf);
+    free(mono);
+    return 0;
+}
+
+VB1_API int VB1_CALL vb1_synth_preview_note(
+    double pitch_semitone,
+    double duration_sec,
+    int sample_rate,
+    double* out_mono,
+    int max_samples) {
+    if (!out_mono || sample_rate <= 0 || max_samples <= 0) return -1;
+    int n = (int)llround(clamp_d(duration_sec, 0.03, 2.0) * (double)sample_rate);
+    if (n > max_samples) n = max_samples;
+    double f0 = 440.0 * pow(2.0, (pitch_semitone - 9.0) / 12.0);
+    if (f0 < 55.0) f0 = 55.0;
+    if (f0 > 1800.0) f0 = 1800.0;
+
+    int att = (int)(sample_rate * 0.012);
+    int rel = (int)(sample_rate * 0.06);
+    if (att < 16) att = 16;
+    if (rel > n / 2) rel = n / 2;
+
+    double phase = 0.0;
+    double dp = (2.0 * M_PI * f0) / (double)sample_rate;
+    for (int i = 0; i < n; ++i) {
+        // Warm vowel-like additive spectrum (1/k rolloff + gentle 2nd/3rd harmonics)
+        double s = 0.55 * sin(phase) + 0.28 * sin(2.0 * phase) + 0.14 * sin(3.0 * phase) + 0.06 * sin(4.0 * phase);
+        double env = 1.0;
+        if (i < att) env = (double)i / (double)att;
+        else if (n - 1 - i < rel) env = (double)(n - 1 - i) / (double)rel;
+        out_mono[i] = clamp_d(s * env * 0.45, -1.0, 1.0);
+        phase += dp;
+    }
+    return n;
 }

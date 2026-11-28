@@ -35,6 +35,8 @@ public sealed class SwitchableRenderEngine : IRenderEngine
 
     public bool IsNativeAvailable => NativeEngineInterop.IsAvailable;
 
+    public NativeCEngineClient NativeClient => _native;
+
     public string ActiveEngineDisplay => ActiveBackend == EngineBackend.NativeC
         ? (NativeEngineInterop.IsAvailable
             ? NativeEngineInterop.GetVersion()
