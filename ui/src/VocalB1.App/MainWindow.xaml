@@ -74,7 +74,7 @@
                         <TextBlock Text="VocalB1-beta" FontSize="14" FontWeight="Bold"
                                    Foreground="{DynamicResource AccentBrush}" />
                     </Border>
-                    <TextBlock Text="{Binding AppVersionText}" VerticalAlignment="Center"
+                    <TextBlock Text="原作 cc-shortwave (vocalb1) · 经原作者授权使用 VocalB1-beta" VerticalAlignment="Center"
                                Foreground="{DynamicResource DimBrush}" FontSize="11" />
                     <TextBlock Text="{Binding ProjectPathText}" Margin="10,0,0,0" VerticalAlignment="Center"
                                Foreground="{DynamicResource DimBrush}" MaxWidth="150" FontSize="11"
