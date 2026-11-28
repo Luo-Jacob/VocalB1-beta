@@ -783,6 +783,35 @@ static int vb1_get_or_load_cached_wav(
     return 0;
 }
 
+typedef struct Vb1Biquad {
+    double b0, b1, b2, a1, a2;
+    double z1, z2;
+} Vb1Biquad;
+
+static void biquad_set_peaking(Vb1Biquad* q, double freq_hz, double sample_rate, double Q, double gain_db) {
+    double fc = clamp_d(freq_hz, 80.0, 0.45 * sample_rate);
+    double w0 = 2.0 * M_PI * fc / sample_rate;
+    double cos_w0 = cos(w0);
+    double sin_w0 = sin(w0);
+    double A = pow(10.0, gain_db / 40.0);
+    double alpha = sin_w0 / (2.0 * Q);
+
+    double a0 = 1.0 + alpha / A;
+    double inv_a0 = 1.0 / a0;
+    q->b0 = (1.0 + alpha * A) * inv_a0;
+    q->b1 = (-2.0 * cos_w0) * inv_a0;
+    q->b2 = (1.0 - alpha * A) * inv_a0;
+    q->a1 = (-2.0 * cos_w0) * inv_a0;
+    q->a2 = (1.0 - alpha / A) * inv_a0;
+}
+
+static inline double biquad_tick(Vb1Biquad* q, double x) {
+    double y = q->b0 * x + q->z1;
+    q->z1 = q->b1 * x - q->a1 * y + q->z2;
+    q->z2 = q->b2 * x - q->a2 * y;
+    return y;
+}
+
 VB1_API int VB1_CALL vb1_render_singer(
     int sample_rate,
     double bpm,
@@ -812,7 +841,6 @@ VB1_API int VB1_CALL vb1_render_singer(
     memset(out_right, 0, (size_t)total_samples * sizeof(double));
     if (!segments || segment_count <= 0) return 0;
 
-    (void)frame_formants_hz;
     const double sec_per_beat = 60.0 / bpm;
     uint32_t rng = 0x12345678u;
 
@@ -938,13 +966,23 @@ VB1_API int VB1_CALL vb1_render_singer(
 
         double lp_breath = 0.0;
         double hp_prev = 0.0;
-        double tilt_state = 0.0;
-        double formant_bright = clamp_d(seg->formant_shift / 12.0, -0.5, 0.5);
+        double env_follow = 0.0;
+        double spatial_lp = 0.0;
+        double formant_scale = pow(2.0, clamp_d(seg->formant_shift, -12.0, 12.0) / 12.0);
+        Vb1Biquad formant_eq[7];
+        memset(formant_eq, 0, sizeof(formant_eq));
+        static const double kFormantGainsDb[7] = { 4.2, 4.0, 3.5, 2.4, 1.8, 1.4, 1.0 };
+        static const double kFormantQs[7] = { 4.2, 4.8, 5.2, 5.5, 6.0, 6.0, 6.0 };
+        for (int b = 0; b < 7; ++b) {
+            biquad_set_peaking(&formant_eq[b], kDefaultFormantsHz[b] * formant_scale, (double)sample_rate, kFormantQs[b], kFormantGainsDb[b]);
+        }
+        int last_f_idx = -1;
+
         int fade_len = (int)(sample_rate * 0.015);
         if (fade_len > out_len / 5) fade_len = out_len / 5;
 
         for (int i = 0; i < out_len; ++i) {
-            double val = (win_sum[i] > 1e-6) ? (seg_buf[i] / win_sum[i]) : 0.0;
+            double dry = (win_sum[i] > 1e-6) ? (seg_buf[i] / win_sum[i]) : 0.0;
 
             int global_sample = dst_start + i;
             int f_idx = 0;
@@ -954,23 +992,36 @@ VB1_API int VB1_CALL vb1_render_singer(
                 if (f_idx >= frame_count) f_idx = frame_count - 1;
             }
 
-            // Gentle brightness/formant tilt
-            if (fabs(formant_bright) > 1e-4) {
-                tilt_state += 0.25 * (val - tilt_state);
-                double hi = val - tilt_state;
-                val = val + formant_bright * 0.45 * hi;
+            if (frame_formants_hz && frame_count > 0 && f_idx != last_f_idx) {
+                const double* ff = &frame_formants_hz[f_idx * 7];
+                for (int b = 0; b < 7; ++b) {
+                    double target_hz = (ff[b] > 80.0) ? (ff[b] * formant_scale) : (kDefaultFormantsHz[b] * formant_scale);
+                    biquad_set_peaking(&formant_eq[b], target_hz, (double)sample_rate, kFormantQs[b], kFormantGainsDb[b]);
+                }
+                last_f_idx = f_idx;
             }
 
-            // Subtle breathiness controlled by frame_breath_gain
+            double val = dry;
+            if (frame_formants_hz && frame_count > 0) {
+                double shaped = dry;
+                for (int b = 0; b < 7; ++b) {
+                    shaped = biquad_tick(&formant_eq[b], shaped);
+                }
+                // Blend shaped vocal-tract resonance smoothly with dry PSOLA signal
+                val = 0.55 * dry + 0.45 * clamp_d(shaped, -2.5, 2.5);
+            }
+
+            // Airy breathiness controlled by frame_breath_gain (2.5-7 kHz air band)
+            env_follow += 0.01 * (fabs(dry) - env_follow);
             double b_gain = seg->breath_gain;
             if (frame_breath_gain && frame_count > 0) b_gain = frame_breath_gain[f_idx];
             if (b_gain > 0.05) {
                 double noise = ((double)(xorshift32(&rng) & 0xFFFFu) / 32768.0) - 1.0;
-                lp_breath += 0.35 * (noise - lp_breath);
-                double bp = lp_breath - hp_prev;
-                hp_prev = lp_breath;
-                double amp = fabs(val) * 0.06 * clamp_d(b_gain, 0.0, 3.0);
-                val += bp * amp;
+                lp_breath += 0.42 * (noise - lp_breath);
+                double air = lp_breath - hp_prev;
+                hp_prev += 0.22 * (lp_breath - hp_prev);
+                double amp = env_follow * 0.075 * clamp_d(b_gain, 0.0, 3.0);
+                val += air * amp;
             }
 
             double env = 1.0;
@@ -985,11 +1036,17 @@ VB1_API int VB1_CALL vb1_render_singer(
             if (has_spatial && spatial_pan && spatial_gain && frame_count > 0) {
                 pan = clamp_d(spatial_pan[f_idx], -1.0, 1.0);
                 s_gain = clamp_d(spatial_gain[f_idx], 0.0, 2.0);
-                (void)spatial_cutoff_hz;
+                if (spatial_cutoff_hz && spatial_cutoff_hz[f_idx] > 200.0 && spatial_cutoff_hz[f_idx] < 19500.0) {
+                    double alpha = clamp_d((2.0 * M_PI * spatial_cutoff_hz[f_idx]) / (double)sample_rate, 0.02, 0.98);
+                    spatial_lp += alpha * (val - spatial_lp);
+                    val = spatial_lp;
+                } else {
+                    spatial_lp = val;
+                }
             }
             double angle = (pan + 1.0) * 0.25 * M_PI;
-            out_left[global_sample] += val * s_gain * cos(angle) * 1.41421356 * 0.70710678;
-            out_right[global_sample] += val * s_gain * sin(angle) * 1.41421356 * 0.70710678;
+            out_left[global_sample] += val * s_gain * cos(angle);
+            out_right[global_sample] += val * s_gain * sin(angle);
         }
 
         free(seg_buf);

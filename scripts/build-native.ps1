@@ -51,7 +51,8 @@ if ($vcvars) {
         "rc /nologo /fo `"$resFile`" `"$rcFile`" && "
     } else { "" }
     $resArg = if (Test-Path -LiteralPath $rcFile) { "`"$resFile`"" } else { "" }
-    $cmdLine = "`"$vcvars`" >nul && ${resLink}cl /nologo $optFlag /W3 /LD /utf-8 /Fo:`"$objDir\\`" /Fe:`"$outDll`" `"$srcFile`" $resArg"
+    $linkFlags = if ($Configuration -eq 'Release') { ' /link /OPT:REF /OPT:ICF' } else { '' }
+    $cmdLine = "`"$vcvars`" >nul && ${resLink}cl /nologo $optFlag /W3 /LD /utf-8 /Fo:`"$objDir\\`" /Fe:`"$outDll`" `"$srcFile`" $resArg$linkFlags"
     cmd.exe /c $cmdLine
     if ($LASTEXITCODE -ne 0) {
         throw "MSVC compilation failed with exit code $LASTEXITCODE"

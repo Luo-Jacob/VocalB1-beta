@@ -198,7 +198,9 @@ if ($SkipDotnet -and (Test-Path -LiteralPath $publishDir)) {
         "-p:Version=$Version",
         "-p:PublishSingleFile=$($singleFile.ToString().ToLower())",
         '-p:DebugType=none',
+        '-p:DebugSymbols=false',
         '-p:GenerateDocumentationFile=false',
+        '-p:SatelliteResourceLanguages=zh-Hans;zh-Hant;en;ja',
         '-o', $publishDir
     )
     if ($singleFile) {

@@ -71,7 +71,7 @@
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                     <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource DataBrush}"
                             BorderThickness="1" CornerRadius="6" Padding="7,3" Margin="0,0,8,0">
-                        <TextBlock Text="VocalB1" FontSize="14" FontWeight="Bold"
+                        <TextBlock Text="VocalB1-beta" FontSize="14" FontWeight="Bold"
                                    Foreground="{DynamicResource AccentBrush}" />
                     </Border>
                     <TextBlock Text="{Binding AppVersionText}" VerticalAlignment="Center"
