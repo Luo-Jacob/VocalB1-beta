@@ -200,7 +200,7 @@ if ($SkipDotnet -and (Test-Path -LiteralPath $publishDir)) {
         '-p:DebugType=none',
         '-p:DebugSymbols=false',
         '-p:GenerateDocumentationFile=false',
-        '-p:SatelliteResourceLanguages=zh-Hans;zh-Hant;en;ja',
+        '-p:SatelliteResourceLanguages=zh-Hans%3Bzh-Hant%3Ben%3Bja',
         '-o', $publishDir
     )
     if ($singleFile) {
@@ -331,6 +331,12 @@ foreach ($variant in $variants) {
     $vb = Join-Path $target 'voicebank'
     New-Item -ItemType Directory -Path $vb -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $Root 'voicebank/README.md') -Destination $vb -Force
+
+    # 4.2 native C11/AVX2 engine DLL
+    $nativeDll = Join-Path $Root 'native/bin/win-x64/vocalb1_native.dll'
+    if (Test-Path -LiteralPath $nativeDll) {
+        Copy-Item -LiteralPath $nativeDll -Destination $target -Force
+    }
 
     # 4.5 plugins (official + empty community folder)
     $pluginsDest = Join-Path $target 'plugins'
