@@ -1,0 +1,54 @@
+name: Build, Test & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Build native C11/AVX2 engine (vocalb1_native.dll)
+        shell: pwsh
+        run: .\scripts\build-native.ps1 -Configuration Release
+
+      - name: Restore and build UI solution
+        shell: pwsh
+        run: |
+          dotnet restore ui\VocalB1.UI.sln
+          dotnet build ui\VocalB1.UI.sln -c Release --no-restore
+
+      - name: Run VocalB1.SelfTest
+        shell: pwsh
+        run: dotnet run --project ui\tests\VocalB1.SelfTest\VocalB1.SelfTest.csproj -c Release --no-build
+
+      - name: Package portable release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tagVer = "${{ github.ref_name }}".TrimStart('v')
+          .\scripts\package-release.ps1 -Mode lite -Version $tagVer -NoInstaller
+
+      - name: Publish GitHub Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

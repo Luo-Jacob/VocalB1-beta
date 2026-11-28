@@ -47,6 +47,7 @@ TestResults/
 *.bak
 *.bak_*
 *.tmp
+.tmp.driveupload/
 *.nativecodeanalysis.xml
 Thumbs.db
 .DS_Store
