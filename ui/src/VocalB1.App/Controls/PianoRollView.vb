@@ -6,6 +6,7 @@ Imports System.Windows.Input
 Imports System.Windows.Interop
 Imports System.Windows.Media
 Imports VocalB1.App.Services
+Imports VocalB1.Core.Audio
 Imports VocalB1.Core.Models
 Imports VocalB1.Core.Pitch
 
@@ -267,6 +268,45 @@ Namespace Controls
             NameOf(LoopEndBeat), GetType(Double), GetType(PianoRollView),
             New FrameworkPropertyMetadata(5.0, FrameworkPropertyMetadataOptions.AffectsRender))
 
+        Public Shared ReadOnly BackgroundWaveformProperty As DependencyProperty = DependencyProperty.Register(
+            NameOf(BackgroundWaveform), GetType(WaveformData), GetType(PianoRollView),
+            New FrameworkPropertyMetadata(Nothing, FrameworkPropertyMetadataOptions.AffectsRender))
+
+        Public Shared ReadOnly WaveformStartBeatProperty As DependencyProperty = DependencyProperty.Register(
+            NameOf(WaveformStartBeat), GetType(Double), GetType(PianoRollView),
+            New FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.AffectsRender))
+
+        Public Shared ReadOnly WaveformDurationBeatsProperty As DependencyProperty = DependencyProperty.Register(
+            NameOf(WaveformDurationBeats), GetType(Double), GetType(PianoRollView),
+            New FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsRender))
+
+        Public Property BackgroundWaveform As WaveformData
+            Get
+                Return TryCast(GetValue(BackgroundWaveformProperty), WaveformData)
+            End Get
+            Set(value As WaveformData)
+                SetValue(BackgroundWaveformProperty, value)
+            End Set
+        End Property
+
+        Public Property WaveformStartBeat As Double
+            Get
+                Return CDbl(GetValue(WaveformStartBeatProperty))
+            End Get
+            Set(value As Double)
+                SetValue(WaveformStartBeatProperty, value)
+            End Set
+        End Property
+
+        Public Property WaveformDurationBeats As Double
+            Get
+                Return CDbl(GetValue(WaveformDurationBeatsProperty))
+            End Get
+            Set(value As Double)
+                SetValue(WaveformDurationBeatsProperty, value)
+            End Set
+        End Property
+
         Public Property LoopEnabled As Boolean
             Get
                 Return CBool(GetValue(LoopEnabledProperty))
@@ -494,6 +534,7 @@ Namespace Controls
 
             DrawPitchRows(dc, layout, dpi)
             DrawLeftPadding(dc, layout)
+            DrawBackgroundWaveform(dc, layout)
             DrawBeats(dc, layout, dpi)
             If LoopEnabled AndAlso LoopEndBeat > LoopStartBeat Then
                 Dim lx0 = Math.Max(layout.Plot.Left, layout.X(LoopStartBeat))
@@ -523,6 +564,44 @@ Namespace Controls
             Dim restCount = If(RestRegions IsNot Nothing, RestRegions.Count, 0)
             DrawEmptyHint(dc, layout, segments.Count + restCount, dpi)
 
+            dc.Pop()
+        End Sub
+
+        Private Sub DrawBackgroundWaveform(dc As DrawingContext, layout As RollLayout)
+            Dim wf = BackgroundWaveform
+            If wf Is Nothing OrElse wf.BucketCount <= 0 OrElse WaveformDurationBeats <= 0.01 Then Return
+
+            Dim startBeat = Math.Max(1.0, WaveformStartBeat)
+            Dim endBeat = startBeat + WaveformDurationBeats
+            Dim x0 = Math.Max(layout.Plot.Left, layout.X(startBeat))
+            Dim x1 = Math.Min(layout.Plot.Right, layout.X(endBeat))
+            If x1 <= x0 + 2 Then Return
+
+            Dim midY = layout.Plot.Top + layout.Plot.Height * 0.5
+            Dim halfH = layout.Plot.Height * 0.42
+            Dim wavePen = New Pen(New SolidColorBrush(Color.FromArgb(46, 92, 184, 255)), 1.2)
+            wavePen.Freeze()
+
+            dc.PushClip(New RectangleGeometry(layout.Plot))
+            Dim stepPx = 2.5
+            Dim px = x0
+            While px <= x1
+                Dim beat = layout.BeatAt(px)
+                Dim ratio = (beat - startBeat) / WaveformDurationBeats
+                If ratio >= 0.0 AndAlso ratio <= 1.0 Then
+                    Dim idx = Math.Clamp(CInt(Math.Floor(ratio * (wf.BucketCount - 1))), 0, wf.BucketCount - 1)
+                    Dim lo = Math.Clamp(wf.Min(idx), -1.0F, 1.0F)
+                    Dim hi = Math.Clamp(wf.Max(idx), -1.0F, 1.0F)
+                    Dim yTop = midY - hi * halfH
+                    Dim yBot = midY - lo * halfH
+                    If yBot - yTop < 1.0 Then
+                        yTop = midY - 0.5
+                        yBot = midY + 0.5
+                    End If
+                    dc.DrawLine(wavePen, New Point(px, yTop), New Point(px, yBot))
+                End If
+                px += stepPx
+            End While
             dc.Pop()
         End Sub
 

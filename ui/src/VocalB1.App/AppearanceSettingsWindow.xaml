@@ -103,18 +103,18 @@
                                 <Button Content="纯色" Command="{Binding SetBackdropModeCommand}" CommandParameter="Solid" Margin="0,0,12,6" />
                                 <TextBlock Text="{Binding CurrentBackdropLabel}" FontSize="11" Foreground="{DynamicResource DataBrush}" VerticalAlignment="Center" />
                             </WrapPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,4,0,8">
-                                <TextBlock Text="卡片圆角：" VerticalAlignment="Center" Margin="0,0,6,0" />
-                                <Button Content="直角 4px" Command="{Binding SetCardCornerRadiusCommand}" CommandParameter="4" />
-                                <Button Content="标准 8px" Command="{Binding SetCardCornerRadiusCommand}" CommandParameter="8" />
-                                <Button Content="圆润 12px" Command="{Binding SetCardCornerRadiusCommand}" CommandParameter="12" />
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                <TextBlock Text="界面缩放：" VerticalAlignment="Center" Margin="0,0,6,0" />
-                                <Button Content="紧凑 90%" Command="{Binding SetUiScaleCommand}" CommandParameter="0.9" />
-                                <Button Content="标准 100%" Command="{Binding SetUiScaleCommand}" CommandParameter="1.0" />
-                                <Button Content="舒适 110%" Command="{Binding SetUiScaleCommand}" CommandParameter="1.1" />
-                            </StackPanel>
+                            <WrapPanel Margin="0,4,0,8">
+                                <TextBlock Text="卡片圆角：" VerticalAlignment="Center" Margin="0,0,6,4" />
+                                <Button Content="直角 4px" Command="{Binding SetCardCornerRadiusCommand}" CommandParameter="4" Margin="0,0,6,4" />
+                                <Button Content="标准 8px" Command="{Binding SetCardCornerRadiusCommand}" CommandParameter="8" Margin="0,0,6,4" />
+                                <Button Content="圆润 12px" Command="{Binding SetCardCornerRadiusCommand}" CommandParameter="12" Margin="0,0,0,4" />
+                            </WrapPanel>
+                            <WrapPanel Margin="0,0,0,10">
+                                <TextBlock Text="界面缩放：" VerticalAlignment="Center" Margin="0,0,6,4" />
+                                <Button Content="紧凑 90%" Command="{Binding SetUiScaleCommand}" CommandParameter="0.9" Margin="0,0,6,4" />
+                                <Button Content="标准 100%" Command="{Binding SetUiScaleCommand}" CommandParameter="1.0" Margin="0,0,6,4" />
+                                <Button Content="舒适 110%" Command="{Binding SetUiScaleCommand}" CommandParameter="1.1" Margin="0,0,0,4" />
+                            </WrapPanel>
                             <CheckBox Content="启用界面微交互、转场动画与音频频谱律动"
                                       IsChecked="{Binding MotionEnabled}" />
                         </StackPanel>
@@ -129,10 +129,10 @@
                                 <Button Content="专注编曲 (隐藏日志)" Command="{Binding ApplyLayoutPresetCommand}" CommandParameter="Focus" Margin="0,0,6,6" />
                                 <Button Content="沉浸编辑 (全屏卷帘)" Command="{Binding ApplyLayoutPresetCommand}" CommandParameter="Zen" Margin="0,0,0,6" />
                             </WrapPanel>
-                            <StackPanel Orientation="Horizontal">
-                                <CheckBox Content="显示左侧对象库栏" IsChecked="{Binding ShowLeftPanel}" Margin="0,0,18,0" />
-                                <CheckBox Content="显示右侧日志面板" IsChecked="{Binding ShowRightPanel}" />
-                            </StackPanel>
+                            <WrapPanel>
+                                <CheckBox Content="显示左侧对象库栏" IsChecked="{Binding ShowLeftPanel}" Margin="0,0,18,4" />
+                                <CheckBox Content="显示右侧日志面板" IsChecked="{Binding ShowRightPanel}" Margin="0,0,0,4" />
+                            </WrapPanel>
                         </StackPanel>
                     </Border>
 

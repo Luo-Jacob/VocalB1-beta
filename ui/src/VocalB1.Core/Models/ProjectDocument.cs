@@ -50,6 +50,9 @@ public sealed class ProjectDocument
     /// <summary>Optional master-bus audio effect slots applied after mixing tracks.</summary>
     public List<AudioEffectSlot> MasterEffects { get; set; } = [];
 
+    /// <summary>Native C11 vocal bus mastering parameters persisted with the project.</summary>
+    public VocalBusSettings VocalBus { get; set; } = new();
+
     /// <summary>
     /// Project-wide BGM (backing track) WAV. Always plays at its original speed.
     /// </summary>
@@ -151,5 +154,23 @@ public sealed class ProjectDocument
         Singers = Singers.Select(s => s.Clone()).ToList(),
         InstrumentTracks = InstrumentTracks.Select(t => t.Clone()).ToList(),
         MasterEffects = MasterEffects.Select(e => e.Clone()).ToList(),
+        VocalBus = (VocalBus ?? new VocalBusSettings()).Clone(),
+    };
+}
+
+/// <summary>Native C11 vocal bus mastering controls saved per project.</summary>
+public sealed class VocalBusSettings
+{
+    public bool Enabled { get; set; } = true;
+    public double DeEsser { get; set; } = 0.42;
+    public double Compressor { get; set; } = 0.38;
+    public double ReverbWet { get; set; } = 0.14;
+
+    public VocalBusSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        DeEsser = DeEsser,
+        Compressor = Compressor,
+        ReverbWet = ReverbWet,
     };
 }

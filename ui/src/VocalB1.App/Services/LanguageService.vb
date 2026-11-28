@@ -172,7 +172,15 @@ Namespace Services
             If cc IsNot Nothing Then Localize(cc, ContentControl.ContentProperty)
 
             Dim fe = TryCast(node, FrameworkElement)
-            If fe IsNot Nothing Then LocalizeToolTip(fe)
+            If fe IsNot Nothing Then
+                LocalizeToolTip(fe)
+                If fe.ContextMenu IsNot Nothing Then Walk(fe.ContextMenu)
+            End If
+
+            Dim pop = TryCast(node, System.Windows.Controls.Primitives.Popup)
+            If pop IsNot Nothing AndAlso pop.Child IsNot Nothing Then
+                Walk(pop.Child)
+            End If
 
             For Each child In LogicalTreeHelper.GetChildren(node)
                 Dim dep = TryCast(child, DependencyObject)

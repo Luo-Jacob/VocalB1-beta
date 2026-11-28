@@ -37,7 +37,7 @@ Namespace Services
             Return New AppServices(
                 options,
                 New SwitchableRenderEngine(options),
-                New MciPlayback(),
+                New WaveOutPlayback(),
                 New PluginManager(pluginsDir))
         End Function
 

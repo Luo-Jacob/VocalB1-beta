@@ -1169,11 +1169,14 @@ static int synthesize_single_segment(
     int loop_len = loop_end - loop_start;
     if (loop_len < 32) loop_len = active_len;
 
-    // Copy unvoiced/plosive attack 1:1 with gentle crossfade into PSOLA sustain
+    // Copy unvoiced/plosive attack 1:1 with raised-cosine crossfade into PSOLA sustain
+    int xfade = (attack_keep > 192) ? 192 : attack_keep / 2;
     for (int i = 0; i < attack_keep; ++i) {
-        double w = (i > attack_keep - 128 && attack_keep > 128)
-            ? (double)(attack_keep - i) / 128.0
-            : 1.0;
+        double w = 1.0;
+        if (xfade > 4 && i >= attack_keep - xfade) {
+            double t = (double)(i - (attack_keep - xfade)) / (double)xfade;
+            w = 0.5 * (1.0 + cos(M_PI * t));
+        }
         seg_buf[i] += src_mono[active_start + i] * w;
         win_sum[i] += w;
     }
@@ -1246,8 +1249,8 @@ static int synthesize_single_segment(
     double formant_scale = pow(2.0, clamp_d(seg->formant_shift, -12.0, 12.0) / 12.0);
     Vb1Biquad formant_eq[7];
     memset(formant_eq, 0, sizeof(formant_eq));
-    static const double kFormantGainsDb[7] = { 4.2, 4.0, 3.5, 2.4, 1.8, 1.4, 1.0 };
-    static const double kFormantQs[7] = { 4.2, 4.8, 5.2, 5.5, 6.0, 6.0, 6.0 };
+    static const double kFormantGainsDb[7] = { 3.4, 3.6, 3.0, 2.2, 1.6, 1.2, 0.8 };
+    static const double kFormantQs[7] = { 3.8, 4.4, 5.0, 5.4, 5.8, 6.0, 6.0 };
     for (int b = 0; b < 7; ++b) {
         biquad_set_peaking(&formant_eq[b], kDefaultFormantsHz[b] * formant_scale, (double)sample_rate, kFormantQs[b], kFormantGainsDb[b]);
     }
@@ -1282,7 +1285,7 @@ static int synthesize_single_segment(
             for (int b = 0; b < 7; ++b) {
                 shaped = biquad_tick(&formant_eq[b], shaped);
             }
-            val = 0.55 * dry + 0.45 * clamp_d(shaped, -2.5, 2.5);
+            val = 0.60 * dry + 0.40 * clamp_d(shaped, -2.5, 2.5);
         }
 
         env_follow += 0.01 * (fabs(dry) - env_follow);
@@ -1641,7 +1644,9 @@ VB1_API int VB1_CALL vb1_process_vocal_bus(
     comp_amount = clamp_d(comp_amount, 0.0, 1.0);
     reverb_wet = clamp_d(reverb_wet, 0.0, 0.8);
 
-    // 1. Split-band 5.5kHz De-esser + Soft-knee Vocal Compressor state
+    // 1. 45 Hz DC-Blocker + Split-band 5.5kHz De-esser + Soft-knee Compressor state
+    double hp_lp_l = 0.0, hp_lp_r = 0.0;
+    double alpha_hp = clamp_d((2.0 * M_PI * 45.0) / (double)sample_rate, 0.001, 0.05);
     double de_lp_l = 0.0, de_lp_r = 0.0, de_env = 0.0;
     double alpha_5k = clamp_d((2.0 * M_PI * 5500.0) / (double)sample_rate, 0.05, 0.9);
     double comp_env = 0.0;
@@ -1674,8 +1679,10 @@ VB1_API int VB1_CALL vb1_process_vocal_bus(
     }
 
     for (int i = 0; i < frames; ++i) {
-        double l = left[i];
-        double r = right[i];
+        hp_lp_l += alpha_hp * (left[i] - hp_lp_l);
+        hp_lp_r += alpha_hp * (right[i] - hp_lp_r);
+        double l = left[i] - hp_lp_l;
+        double r = right[i] - hp_lp_r;
 
         // De-esser: reduce harsh 5.5kHz+ sibilance bursts
         if (deesser_amount > 1e-4) {

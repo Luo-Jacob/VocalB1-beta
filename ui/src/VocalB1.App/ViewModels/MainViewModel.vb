@@ -13,6 +13,7 @@ Imports VocalB1.App.Controls
 Imports VocalB1.App.Infrastructure
 Imports VocalB1.App.Services
 Imports VocalB1.Core.Abstractions
+Imports VocalB1.Core.Audio
 Imports VocalB1.Core.Configuration
 Imports VocalB1.Core.Dictionaries
 Imports VocalB1.Core.Diagnostics
@@ -132,6 +133,10 @@ Namespace ViewModels
         Private ReadOnly _lastStemPaths As New List(Of String)()
         Private ReadOnly _undoDescriptions As New List(Of String)()
         Private ReadOnly _autoSaveTimer As DispatcherTimer
+        Private ReadOnly _waveformProvider As New WaveformProvider()
+        Private _backgroundWaveform As WaveformData
+        Private _waveformStartBeat As Double = 1.0
+        Private _waveformDurationBeats As Double = 0.0
 
         Public Event LayoutChanged As EventHandler
 
@@ -240,6 +245,8 @@ Namespace ViewModels
             ExportStemsCommand = New RelayCommand(Sub() ExportStems(), Function() Not String.IsNullOrWhiteSpace(_lastMixPath) AndAlso File.Exists(_lastMixPath))
             ImportHummingWavCommand = New RelayCommand(Sub() ImportHummingWav(), Function() CanEdit AndAlso ActiveLyric IsNot Nothing)
             ShowUndoHistoryCommand = New RelayCommand(Sub() ShowUndoHistory())
+            ResetVocalBusCommand = New RelayCommand(Sub() ResetVocalBus(), Function() CanEdit)
+            GenerateHarmonyCommand = New RelayCommand(Sub() GenerateHarmony(), Function() CanEdit AndAlso SelectedSinger?.Model IsNot Nothing AndAlso ActiveLyric IsNot Nothing)
 
             _autoSaveTimer = New DispatcherTimer() With {.Interval = TimeSpan.FromSeconds(60)}
             AddHandler _autoSaveTimer.Tick, Sub() TryAutoSave()
@@ -298,7 +305,7 @@ Namespace ViewModels
                 Catch
                 End Try
                 OnPropertyChanged(NameOf(EngineInfo))
-                AddLog("info", $"已切换合成后端：{value.Name}")
+                AddLogFormat("info", "已切换合成后端：{0}", value.Name)
             End Set
         End Property
 
@@ -442,13 +449,15 @@ Namespace ViewModels
         Public ReadOnly Property ExportStemsCommand As ICommand
         Public ReadOnly Property ImportHummingWavCommand As ICommand
         Public ReadOnly Property ShowUndoHistoryCommand As ICommand
+        Public ReadOnly Property ResetVocalBusCommand As ICommand
+        Public ReadOnly Property GenerateHarmonyCommand As ICommand
 
         Public Property LoopEnabled As Boolean
             Get
                 Return _loopEnabled
             End Get
             Set(value As Boolean)
-                SetProperty(_loopEnabled, value)
+                If SetProperty(_loopEnabled, value) Then SyncWaveOutLoop()
             End Set
         End Property
 
@@ -457,7 +466,7 @@ Namespace ViewModels
                 Return _loopStartBeat
             End Get
             Set(value As Double)
-                SetProperty(_loopStartBeat, Math.Max(1.0, value))
+                If SetProperty(_loopStartBeat, Math.Max(1.0, value)) Then SyncWaveOutLoop()
             End Set
         End Property
 
@@ -466,7 +475,7 @@ Namespace ViewModels
                 Return _loopEndBeat
             End Get
             Set(value As Double)
-                SetProperty(_loopEndBeat, Math.Max(_loopStartBeat + 0.25, value))
+                If SetProperty(_loopEndBeat, Math.Max(_loopStartBeat + 0.25, value)) Then SyncWaveOutLoop()
             End Set
         End Property
 
@@ -483,14 +492,92 @@ Namespace ViewModels
 
         Public Property VocalBusEnabled As Boolean
             Get
-                Return _services.SwitchableEngine.NativeClient.EnableVocalBusMastering
+                EnsureVocalBusModel()
+                Return _project.VocalBus.Enabled
             End Get
             Set(value As Boolean)
-                If _services.SwitchableEngine.NativeClient.EnableVocalBusMastering <> value Then
-                    _services.SwitchableEngine.NativeClient.EnableVocalBusMastering = value
+                EnsureVocalBusModel()
+                If _project.VocalBus.Enabled <> value Then
+                    _project.VocalBus.Enabled = value
+                    SyncVocalBusToEngine()
                     OnPropertyChanged(NameOf(VocalBusEnabled))
                     AddLog("info", If(value, "已开启 C11 人声总线（消齿音/压限/混响）。", "已关闭 C11 人声总线（输出干声）。"))
                 End If
+            End Set
+        End Property
+
+        Public Property VocalBusDeEsser As Double
+            Get
+                EnsureVocalBusModel()
+                Return _project.VocalBus.DeEsser
+            End Get
+            Set(value As Double)
+                EnsureVocalBusModel()
+                Dim clamped = Math.Clamp(value, 0.0, 1.0)
+                If Math.Abs(_project.VocalBus.DeEsser - clamped) > 0.001 Then
+                    _project.VocalBus.DeEsser = clamped
+                    SyncVocalBusToEngine()
+                    OnPropertyChanged(NameOf(VocalBusDeEsser))
+                End If
+            End Set
+        End Property
+
+        Public Property VocalBusCompressor As Double
+            Get
+                EnsureVocalBusModel()
+                Return _project.VocalBus.Compressor
+            End Get
+            Set(value As Double)
+                EnsureVocalBusModel()
+                Dim clamped = Math.Clamp(value, 0.0, 1.0)
+                If Math.Abs(_project.VocalBus.Compressor - clamped) > 0.001 Then
+                    _project.VocalBus.Compressor = clamped
+                    SyncVocalBusToEngine()
+                    OnPropertyChanged(NameOf(VocalBusCompressor))
+                End If
+            End Set
+        End Property
+
+        Public Property VocalBusReverbWet As Double
+            Get
+                EnsureVocalBusModel()
+                Return _project.VocalBus.ReverbWet
+            End Get
+            Set(value As Double)
+                EnsureVocalBusModel()
+                Dim clamped = Math.Clamp(value, 0.0, 0.65)
+                If Math.Abs(_project.VocalBus.ReverbWet - clamped) > 0.001 Then
+                    _project.VocalBus.ReverbWet = clamped
+                    SyncVocalBusToEngine()
+                    OnPropertyChanged(NameOf(VocalBusReverbWet))
+                End If
+            End Set
+        End Property
+
+        Public Property BackgroundWaveform As WaveformData
+            Get
+                Return _backgroundWaveform
+            End Get
+            Private Set(value As WaveformData)
+                SetProperty(_backgroundWaveform, value)
+            End Set
+        End Property
+
+        Public Property WaveformStartBeat As Double
+            Get
+                Return _waveformStartBeat
+            End Get
+            Private Set(value As Double)
+                SetProperty(_waveformStartBeat, value)
+            End Set
+        End Property
+
+        Public Property WaveformDurationBeats As Double
+            Get
+                Return _waveformDurationBeats
+            End Get
+            Private Set(value As Double)
+                SetProperty(_waveformDurationBeats, value)
             End Set
         End Property
 
@@ -507,7 +594,43 @@ Namespace ViewModels
             LoopStartBeat = Math.Max(1.0, startBeat)
             LoopEndBeat = Math.Max(LoopStartBeat + 0.25, endBeat)
             LoopEnabled = True
-            AddLog("info", $"已设置循环区间：第 {LoopStartBeat:0.##} ~ {LoopEndBeat:0.##} 拍。")
+            SyncWaveOutLoop()
+            AddLogFormat("info", "已设置循环区间：第 {0:0.##} ~ {1:0.##} 拍。", LoopStartBeat, LoopEndBeat)
+        End Sub
+
+        Private Sub EnsureVocalBusModel()
+            If _project.VocalBus Is Nothing Then
+                _project.VocalBus = New VocalBusSettings()
+            End If
+        End Sub
+
+        Private Sub SyncVocalBusToEngine()
+            EnsureVocalBusModel()
+            Dim nc = _services.SwitchableEngine.NativeClient
+            nc.EnableVocalBusMastering = _project.VocalBus.Enabled
+            nc.VocalBusDeEsser = _project.VocalBus.DeEsser
+            nc.VocalBusCompressor = _project.VocalBus.Compressor
+            nc.VocalBusReverbWet = _project.VocalBus.ReverbWet
+        End Sub
+
+        Private Sub ResetVocalBus()
+            EnsureVocalBusModel()
+            _project.VocalBus = New VocalBusSettings()
+            SyncVocalBusToEngine()
+            OnPropertyChanged(NameOf(VocalBusEnabled))
+            OnPropertyChanged(NameOf(VocalBusDeEsser))
+            OnPropertyChanged(NameOf(VocalBusCompressor))
+            OnPropertyChanged(NameOf(VocalBusReverbWet))
+            AddLog("info", "已将 C11 人声总线恢复默认参数。")
+        End Sub
+
+        Private Sub SyncWaveOutLoop()
+            Dim wo = TryCast(_services.Playback, WaveOutPlayback)
+            If wo Is Nothing Then Return
+            Dim secPerBeat = 60.0 / Math.Max(1.0, _project.Bpm)
+            Dim sSec = Math.Max(0.0, (_loopStartBeat - 1.0) * secPerBeat)
+            Dim eSec = Math.Max(sSec + 0.05, (_loopEndBeat - 1.0) * secPerBeat)
+            wo.SetLoop(_loopEnabled, sSec, eSec)
         End Sub
 
         Private _customAccentHexInput As String = String.Empty
@@ -1442,7 +1565,14 @@ Namespace ViewModels
         End Sub
 
         Public Sub SeekToBeat(beat As Double)
-            If IsPlaying OrElse _services.Playback.IsPlaying Then StopPlayback()
+            Dim wo = TryCast(_services.Playback, WaveOutPlayback)
+            If wo IsNot Nothing AndAlso IsPlaying Then
+                Dim sec = Math.Max(0.0, (beat - 1.0) * 60.0 / Math.Max(1.0, _project.Bpm))
+                wo.Seek(TimeSpan.FromSeconds(sec))
+                LivePlaybackSeconds = sec
+            ElseIf IsPlaying OrElse _services.Playback.IsPlaying Then
+                StopPlayback()
+            End If
             PlayheadBeat = beat
         End Sub
 
@@ -1759,6 +1889,12 @@ Namespace ViewModels
             OnPropertyChanged(NameOf(EditSingerGraph))
             OnPropertyChanged(NameOf(GraphOwnerText))
             OnPropertyChanged(NameOf(ActiveGraph))
+            SyncVocalBusToEngine()
+            OnPropertyChanged(NameOf(VocalBusEnabled))
+            OnPropertyChanged(NameOf(VocalBusDeEsser))
+            OnPropertyChanged(NameOf(VocalBusCompressor))
+            OnPropertyChanged(NameOf(VocalBusReverbWet))
+            RefreshBackgroundWaveform()
             RaiseAllCommandStates()
 
             ' Surface missing-plugin warnings (keep data/links intact)
@@ -2011,7 +2147,7 @@ Namespace ViewModels
             _project.Lyrics.Add(lyric)
             RebuildRows()
             SelectedLyric = Lyrics.FirstOrDefault(Function(r) r.Id = lyric.Id)
-            AddLog("info", $"新建歌词「{lyric.Name}」（孤立数据块，需绑定到歌手）。")
+            AddLogFormat("info", "新建歌词「{0}」（孤立数据块，需绑定到歌手）。", lyric.Name)
             _pluginHostContext.RaiseProjectChanged()
         End Sub
 
@@ -2027,7 +2163,7 @@ Namespace ViewModels
             PushUndo()
             _project.Lyrics.Remove(row.Model)
             RebuildRows()
-            AddLog("info", $"删除歌词「{row.Name}」。")
+            AddLogFormat("info", "删除歌词「{0}」。", row.Name)
             _pluginHostContext.RaiseProjectChanged()
         End Sub
 
@@ -2049,7 +2185,7 @@ Namespace ViewModels
             PushUndo()
             row.Model.FakeUser = Not row.Model.FakeUser
             row.Refresh()
-            AddLog("info", $"歌词「{row.Name}」伪用户 = {row.Model.FakeUser}。")
+            AddLogFormat("info", "歌词「{0}」伪用户 = {1}。", row.Name, row.Model.FakeUser)
         End Sub
 
         Private Sub CommitLyric()
@@ -2137,8 +2273,7 @@ Namespace ViewModels
             OnPropertyChanged(NameOf(RollRevision))
             RefreshSegments()
             RefreshLyricUnits()
-            AddLog("info", $"新增发音段：{segment.Phoneme}，{segment.BeatStart:0.##} → {segment.BeatEnd:0.##} 拍" &
-                   If(Math.Abs(segment.BeatStart - beatStart) > 0.000001, "（避开已有音符，已后移）", String.Empty) & "。")
+            AddLogFormat("info", "新增发音段：{0}，{1:0.##} → {2:0.##} 拍。", segment.Phoneme, segment.BeatStart, segment.BeatEnd)
             _pluginHostContext.RaiseProjectChanged()
         End Sub
 
@@ -2257,7 +2392,7 @@ Namespace ViewModels
             OnPropertyChanged(NameOf(UnitFormantInfo))
             OnPropertyChanged(NameOf(UnitFormantValues))
             OnPropertyChanged(NameOf(UnitFormantHint))
-            AddLog("info", $"音节「{_selectedUnit.Display}」共振峰目标已设置。")
+            AddLogFormat("info", "音节「{0}」共振峰目标已设置。", _selectedUnit.Display)
         End Sub
 
         Private Sub ClearUnitFormants()
@@ -2284,7 +2419,7 @@ Namespace ViewModels
             _project.ParameterSets.Add(parameters)
             RebuildRows()
             SelectedParameterSet = ParameterSets.FirstOrDefault(Function(r) r.Id = parameters.Id)
-            AddLog("info", $"新建参数「{parameters.Name}」。")
+            AddLogFormat("info", "新建参数「{0}」。", parameters.Name)
         End Sub
 
         Private Sub RemoveParameterSet()
@@ -2495,7 +2630,7 @@ Namespace ViewModels
                 If(SelectedLibraryItem?.Path, _services.Options.LibraryRoot))
             RebuildRows()
             SelectedSinger = Singers.FirstOrDefault(Function(r) r.Id = singer.Id)
-            AddLog("info", $"新建歌手「{singer.Name}」，已自动创建并绑定独立歌词与参数。")
+            AddLogFormat("info", "新建歌手「{0}」，已自动创建并绑定独立歌词与参数。", singer.Name)
             _pluginHostContext.RaiseProjectChanged()
         End Sub
 
@@ -2513,7 +2648,7 @@ Namespace ViewModels
                 _project.ParameterSets.Remove(parameters)
             End If
             RebuildRows()
-            AddLog("info", $"删除歌手「{row.Name}」及其孤立歌词。")
+            AddLogFormat("info", "删除歌手「{0}」及其孤立歌词。", row.Name)
             _pluginHostContext.RaiseProjectChanged()
         End Sub
 
@@ -2534,7 +2669,7 @@ Namespace ViewModels
             _project.Singers.Add(copy)
             RebuildRows()
             SelectedSinger = Singers.FirstOrDefault(Function(r) r.Id = copy.Id)
-            AddLog("info", $"复制歌手「{row.Name}」：参数共享，歌词独立。")
+            AddLogFormat("info", "复制歌手「{0}」：参数共享，歌词独立。", row.Name)
             _pluginHostContext.RaiseProjectChanged()
         End Sub
 
@@ -2559,7 +2694,7 @@ Namespace ViewModels
             PushUndo()
             Dim count = _project.PurgeOrphans()
             RebuildRows()
-            AddLog("info", $"已清理 {count} 个孤立数据块。")
+            AddLogFormat("info", "已清理 {0} 个孤立数据块。", count)
         End Sub
 
         ' ------------------------------------------------------------------
@@ -3026,6 +3161,7 @@ Namespace ViewModels
                 _lastStemPaths.AddRange(outputs)
                 _lastMixPath = If(EnsureBgmMix(mixPath), mixPath)
                 OnPropertyChanged(NameOf(ActivePlaybackPath))
+                RefreshBackgroundWaveform()
                 TryCast(ExportStemsCommand, RelayCommand)?.RaiseCanExecuteChanged()
 
                 Dim nc = _services.SwitchableEngine.NativeClient
@@ -3072,6 +3208,7 @@ Namespace ViewModels
             _playbackSeconds = ReadDurationSeconds(_lastMixPath)
             LivePlaybackSeconds = seconds
             _services.Playback.Play(_lastMixPath, TimeSpan.FromSeconds(seconds))
+            SyncWaveOutLoop()
             IsPlaying = True
             _playheadTimer.Start()
         End Sub
@@ -3099,12 +3236,14 @@ Namespace ViewModels
             End If
 
             If _loopEnabled AndAlso _loopEndBeat > _loopStartBeat AndAlso currentBeat >= _loopEndBeat Then
-                Dim loopStartSec = Math.Max(0.0, (_loopStartBeat - 1.0) * 60.0 / Math.Max(1.0, _project.Bpm))
-                _lastMetronomeBeat = -1
-                _services.Playback.Play(_lastMixPath, TimeSpan.FromSeconds(loopStartSec))
-                PlayheadBeat = _loopStartBeat
-                LivePlaybackSeconds = loopStartSec
-                Return
+                If TypeOf _services.Playback IsNot WaveOutPlayback Then
+                    Dim loopStartSec = Math.Max(0.0, (_loopStartBeat - 1.0) * 60.0 / Math.Max(1.0, _project.Bpm))
+                    _lastMetronomeBeat = -1
+                    _services.Playback.Play(_lastMixPath, TimeSpan.FromSeconds(loopStartSec))
+                    PlayheadBeat = _loopStartBeat
+                    LivePlaybackSeconds = loopStartSec
+                    Return
+                End If
             End If
 
             Dim ended = (_playbackSeconds > 0 AndAlso seconds >= _playbackSeconds - 0.05) OrElse (Not _services.Playback.IsPlaying AndAlso seconds > 0.25)
@@ -3179,6 +3318,7 @@ Namespace ViewModels
                 OnPropertyChanged(NameOf(BgmStartBeat))
                 OnPropertyChanged(NameOf(BgmDurationBeats))
                 TryCast(ClearBgmCommand, RelayCommand)?.RaiseCanExecuteChanged()
+                RefreshBackgroundWaveform()
                 SetStatus("已导入 BGM：{0}", BgmName)
                 AddLog("info", LanguageService.TranslateFormat("BGM 已导入：{0}（{1} Hz，{2:0.0}s）。", full, info.SampleRate, info.DurationSeconds))
             Catch ex As Exception
@@ -3197,6 +3337,7 @@ Namespace ViewModels
             OnPropertyChanged(NameOf(BgmStartBeat))
             OnPropertyChanged(NameOf(BgmDurationBeats))
             TryCast(ClearBgmCommand, RelayCommand)?.RaiseCanExecuteChanged()
+            RefreshBackgroundWaveform()
             StatusText = "已移除 BGM"
         End Sub
 
@@ -3690,6 +3831,13 @@ Namespace ViewModels
             End While
         End Sub
 
+        Private Sub AddLogFormat(kind As String, template As String, ParamArray args As Object())
+            Logs.Insert(0, New LogEntry(DateTime.Now, kind, LanguageService.TranslateFormat(template, args)))
+            While Logs.Count > MaxLogEntries
+                Logs.RemoveAt(Logs.Count - 1)
+            End While
+        End Sub
+
         Private Sub ReportError(ex As Exception)
             Dim err = If(TryCast(ex, StageException), New StageException(NameOf(MainViewModel), "command", ex.Message, ex))
             AddLog("error", err.Message)
@@ -3853,7 +4001,7 @@ Namespace ViewModels
                 Next
                 File.Copy(_lastMixPath, Path.Combine(outDir, "master_mix.wav"), overwrite:=True)
                 count += 1
-                AddLog("info", $"分轨导出成功：共 {count} 个 WAV 文件已保存至 {outDir}")
+                AddLogFormat("info", "分轨导出成功：共 {0} 个 WAV 文件已保存至 {1}", count, outDir)
                 MessageBox.Show($"已成功导出 {count} 个分轨与总混 WAV 至：{Environment.NewLine}{outDir}", "分轨导出完成", MessageBoxButton.OK, MessageBoxImage.Information)
             Catch ex As Exception
                 ReportError(ex)
@@ -3879,7 +4027,7 @@ Namespace ViewModels
                 _rollRevision += 1
                 OnPropertyChanged(NameOf(RollRevision))
                 RebuildRows()
-                AddLog("info", $"哼唱扒谱完成：识别 {imported.Segments.Count} 个音符并写入「{target.Name}」。")
+                AddLogFormat("info", "哼唱扒谱完成：识别 {0} 个音符并写入「{1}」。", imported.Segments.Count, target.Name)
             Catch ex As Exception
                 ReportError(ex)
             End Try
@@ -3936,6 +4084,126 @@ Namespace ViewModels
                 End If
             Catch
             End Try
+        End Sub
+
+        Private Sub RefreshBackgroundWaveform()
+            Try
+                Dim pathVal = If(HasBgm AndAlso File.Exists(_project.BgmPath), _project.BgmPath, _lastMixPath)
+                If String.IsNullOrWhiteSpace(pathVal) OrElse Not File.Exists(pathVal) Then
+                    BackgroundWaveform = Nothing
+                    WaveformDurationBeats = 0
+                    Return
+                End If
+                Dim data = _waveformProvider.Read(pathVal, 1024)
+                Dim beatsPerSec = Math.Max(1.0, _project.Bpm) / 60.0
+                WaveformStartBeat = If(HasBgm AndAlso pathVal = _project.BgmPath, 1.0 + _project.BgmStartBeat, 1.0)
+                WaveformDurationBeats = Math.Max(0.0, data.DurationSeconds * beatsPerSec)
+                BackgroundWaveform = data
+            Catch
+                BackgroundWaveform = Nothing
+                WaveformDurationBeats = 0
+            End Try
+        End Sub
+
+        Private Sub GenerateHarmony()
+            Dim baseSinger = SelectedSinger?.Model
+            Dim baseLyric = ActiveLyric
+            If baseSinger Is Nothing OrElse baseLyric Is Nothing OrElse Not CanEdit Then Return
+
+            Dim dlg = New Window With {
+                .Title = LanguageService.Translate("一键和声"),
+                .Width = 360,
+                .SizeToContent = SizeToContent.Height,
+                .WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                .Owner = Application.Current?.MainWindow,
+                .ResizeMode = ResizeMode.NoResize,
+                .Background = TryCast(Application.Current?.TryFindResource("BgBrush"), Brush)
+            }
+            Dim chosen As String = Nothing
+            Dim stack = New System.Windows.Controls.StackPanel With {.Margin = New Thickness(18)}
+            stack.Children.Add(New System.Windows.Controls.TextBlock With {
+                .Text = $"基于歌手「{baseSinger.Name}」生成和声/合唱音轨：",
+                .TextWrapping = TextWrapping.Wrap,
+                .Margin = New Thickness(0, 0, 0, 12),
+                .Foreground = TryCast(Application.Current?.TryFindResource("TextBrush"), Brush)
+            })
+            Dim addPreset = Sub(key As String, label As String)
+                                Dim b = New System.Windows.Controls.Button With {.Content = label, .Margin = New Thickness(0, 0, 0, 6), .Padding = New Thickness(10, 6, 10, 6)}
+                                AddHandler b.Click, Sub()
+                                                        chosen = key
+                                                        dlg.DialogResult = True
+                                                    End Sub
+                                stack.Children.Add(b)
+                            End Sub
+            addPreset("maj3", "大三度和声 (+4 半音 · 右声像)")
+            addPreset("min3", "小三度和声 (+3 半音 · 右声像)")
+            addPreset("fifth", "纯五度和声 (+7 半音 · 左声像)")
+            addPreset("oct_up", "高八度和声 (+12 半音 · 轻混)")
+            addPreset("doubler", "双轨立体声合唱 Doubler (左右微失谐)")
+            dlg.Content = stack
+            If dlg.ShowDialog() <> True OrElse String.IsNullOrEmpty(chosen) Then Return
+
+            PushUndo("一键生成和声")
+            Select Case chosen
+                Case "maj3"
+                    CreateHarmonyVariant(baseSinger, baseLyric, "大三度", 4.0, 0.0, 0.45, 0.62)
+                Case "min3"
+                    CreateHarmonyVariant(baseSinger, baseLyric, "小三度", 3.0, 0.0, 0.45, 0.62)
+                Case "fifth"
+                    CreateHarmonyVariant(baseSinger, baseLyric, "纯五度", 7.0, 0.0, -0.45, 0.58)
+                Case "oct_up"
+                    CreateHarmonyVariant(baseSinger, baseLyric, "高八度", 12.0, 0.0, 0.25, 0.48)
+                Case "doubler"
+                    CreateHarmonyVariant(baseSinger, baseLyric, "合唱左", -0.14, -0.025, -0.65, 0.58)
+                    CreateHarmonyVariant(baseSinger, baseLyric, "合唱右", 0.14, 0.025, 0.65, 0.58)
+            End Select
+
+            RebuildRows()
+            RefreshLibrary()
+            RaiseAllCommandStates()
+            _pluginHostContext.RaiseProjectChanged()
+            AddLogFormat("info", "已基于「{0}」生成和声轨。", baseSinger.Name)
+        End Sub
+
+        Private Sub CreateHarmonyVariant(
+            baseSinger As SingerDocument,
+            baseLyric As LyricDocument,
+            suffix As String,
+            semitoneShift As Double,
+            beatOffset As Double,
+            panX As Double,
+            mixGain As Double)
+
+            Dim clonedLyric = baseLyric.Clone()
+            clonedLyric.Id = Guid.NewGuid().ToString("N")
+            clonedLyric.Name = ProjectDocument.UniqueName($"{baseLyric.Name} · {suffix}", _project.Lyrics.Select(Function(l) l.Name))
+
+            Dim intShift = CInt(Math.Round(semitoneShift))
+            For Each seg In clonedLyric.Segments
+                seg.Id = Guid.NewGuid().ToString("N")
+                seg.BeatStart = Math.Max(1.0, seg.BeatStart + beatOffset)
+                seg.BeatEnd = Math.Max(seg.BeatStart + 0.125, seg.BeatEnd + beatOffset)
+                Dim sSemi As Double
+                If PitchMath.TryParseSemitones(seg.DstPitch, sSemi) AndAlso intShift <> 0 Then
+                    seg.DstPitch = PitchMath.ToPitchName(sSemi + intShift)
+                End If
+            Next
+            If clonedLyric.PitchRaster IsNot Nothing AndAlso clonedLyric.PitchRaster.HasValues Then
+                clonedLyric.PitchRaster.ShiftRange(1.0, Math.Max(2.0, clonedLyric.TotalBeats + 2.0), beatOffset, semitoneShift)
+            End If
+            clonedLyric.Phrase = LyricPhrase.FromSegments(clonedLyric.Segments)
+            _project.Lyrics.Add(clonedLyric)
+
+            Dim clonedSinger = baseSinger.Clone()
+            clonedSinger.Id = Guid.NewGuid().ToString("N")
+            clonedSinger.Name = ProjectDocument.UniqueName($"{baseSinger.Name} ({suffix})", _project.Singers.Select(Function(s) s.Name))
+            clonedSinger.LyricId = clonedLyric.Id
+            clonedSinger.MixGain = mixGain
+            clonedSinger.Enabled = True
+            clonedSinger.Spatial.Enabled = True
+            clonedSinger.Spatial.X.Clear()
+            clonedSinger.Spatial.X.Add(New SpatialPoint With {.Beat = 1.0, .Value = Math.Clamp(panX, -1.0, 1.0)})
+            _project.Singers.Add(clonedSinger)
         End Sub
     End Class
 
