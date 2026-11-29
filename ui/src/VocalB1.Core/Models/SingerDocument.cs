@@ -25,8 +25,20 @@ public sealed class SingerDocument : IDatablock
     /// <summary>When false the singer is ignored by validation and rendering.</summary>
     public bool Enabled { get; set; } = true;
 
+    /// <summary>When true only soloed singers render.</summary>
+    public bool Solo { get; set; }
+
     /// <summary>Linear mix gain applied after synthesis (1.0 = unchanged).</summary>
     public double MixGain { get; set; } = 1.0;
+
+    /// <summary>Static stereo pan position (-1 = left, 0 = center, 1 = right).</summary>
+    public double Pan { get; set; } = 0.0;
+
+    /// <summary>Per-singer formant / gender shift in semitones (-12..12).</summary>
+    public double FormantShift { get; set; } = 0.0;
+
+    /// <summary>Per-singer sub-harmonic growl intensity (0..1).</summary>
+    public double Growl { get; set; } = 0.0;
 
     /// <summary>
     /// Optional X/Y/Z motion curves. When enabled the singer is rendered as stereo with a per-frame pan and
@@ -53,7 +65,11 @@ public sealed class SingerDocument : IDatablock
         LyricId = LyricId,
         ParameterSetId = ParameterSetId,
         Enabled = Enabled,
+        Solo = Solo,
         MixGain = MixGain,
+        Pan = Pan,
+        FormantShift = FormantShift,
+        Growl = Growl,
         Spatial = Spatial.Clone(),
         Graph = Graph.Clone(),
         Effects = Effects.Select(e => e.Clone()).ToList(),

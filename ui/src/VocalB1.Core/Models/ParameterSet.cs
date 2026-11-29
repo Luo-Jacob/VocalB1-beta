@@ -44,6 +44,8 @@ public sealed class ParameterSet : IDatablock
             "jitter" => settings.Jitter,
             "shimmer" => settings.Shimmer,
             "matchRmsTo" => settings.MatchRmsTo,
+            "formantShift" => settings.FormantShift,
+            "growl" => settings.Growl,
             _ when key.StartsWith("followRatio.", StringComparison.Ordinal) =>
                 Element(settings.FollowRatio, key, definition.Default),
             _ when key.StartsWith("bandRatios.", StringComparison.Ordinal) =>
@@ -76,6 +78,8 @@ public sealed class ParameterSet : IDatablock
             case "jitter": Base.Jitter = value; return;
             case "shimmer": Base.Shimmer = value; return;
             case "matchRmsTo": Base.MatchRmsTo = value; return;
+            case "formantShift": Base.FormantShift = value; return;
+            case "growl": Base.Growl = value; return;
         }
 
         if (key.StartsWith("followRatio.", StringComparison.Ordinal))

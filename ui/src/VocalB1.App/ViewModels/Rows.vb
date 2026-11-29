@@ -161,6 +161,29 @@ Namespace ViewModels
                 If Model.Enabled = value Then Return
                 Model.Enabled = value
                 OnPropertyChanged()
+                OnPropertyChanged(NameOf(Muted))
+                OnPropertyChanged(NameOf(Detail))
+                _onChanged?.Invoke()
+            End Set
+        End Property
+
+        Public Property Muted As Boolean
+            Get
+                Return Not Model.Enabled
+            End Get
+            Set(value As Boolean)
+                Enabled = Not value
+            End Set
+        End Property
+
+        Public Property Solo As Boolean
+            Get
+                Return Model.Solo
+            End Get
+            Set(value As Boolean)
+                If Model.Solo = value Then Return
+                Model.Solo = value
+                OnPropertyChanged()
                 OnPropertyChanged(NameOf(Detail))
                 _onChanged?.Invoke()
             End Set
@@ -183,6 +206,68 @@ Namespace ViewModels
         Public ReadOnly Property MixGainText As String
             Get
                 Return Model.MixGain.ToString("0.##", CultureInfo.InvariantCulture)
+            End Get
+        End Property
+
+        Public Property Pan As Double
+            Get
+                Return Model.Pan
+            End Get
+            Set(value As Double)
+                value = Math.Clamp(value, -1.0, 1.0)
+                If Math.Abs(Model.Pan - value) < 0.0001 Then Return
+                Model.Pan = value
+                OnPropertyChanged()
+                OnPropertyChanged(NameOf(PanText))
+                _onChanged?.Invoke()
+            End Set
+        End Property
+
+        Public ReadOnly Property PanText As String
+            Get
+                Dim pct = CInt(Math.Round(Model.Pan * 100))
+                If Math.Abs(pct) < 2 Then Return "C"
+                Return If(pct < 0, $"L{-pct}", $"R{pct}")
+            End Get
+        End Property
+
+        Public Property FormantShift As Double
+            Get
+                Return Model.FormantShift
+            End Get
+            Set(value As Double)
+                value = Math.Clamp(value, -12.0, 12.0)
+                If Math.Abs(Model.FormantShift - value) < 0.01 Then Return
+                Model.FormantShift = value
+                OnPropertyChanged()
+                OnPropertyChanged(NameOf(FormantShiftText))
+                _onChanged?.Invoke()
+            End Set
+        End Property
+
+        Public ReadOnly Property FormantShiftText As String
+            Get
+                Return Model.FormantShift.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) & " st"
+            End Get
+        End Property
+
+        Public Property Growl As Double
+            Get
+                Return Model.Growl
+            End Get
+            Set(value As Double)
+                value = Math.Clamp(value, 0.0, 1.0)
+                If Math.Abs(Model.Growl - value) < 0.005 Then Return
+                Model.Growl = value
+                OnPropertyChanged()
+                OnPropertyChanged(NameOf(GrowlText))
+                _onChanged?.Invoke()
+            End Set
+        End Property
+
+        Public ReadOnly Property GrowlText As String
+            Get
+                Return $"{CInt(Math.Round(Model.Growl * 100))}%"
             End Get
         End Property
 
@@ -223,8 +308,16 @@ Namespace ViewModels
         Public Sub Refresh()
             OnPropertyChanged(NameOf(Name))
             OnPropertyChanged(NameOf(Enabled))
+            OnPropertyChanged(NameOf(Muted))
+            OnPropertyChanged(NameOf(Solo))
             OnPropertyChanged(NameOf(MixGain))
             OnPropertyChanged(NameOf(MixGainText))
+            OnPropertyChanged(NameOf(Pan))
+            OnPropertyChanged(NameOf(PanText))
+            OnPropertyChanged(NameOf(FormantShift))
+            OnPropertyChanged(NameOf(FormantShiftText))
+            OnPropertyChanged(NameOf(Growl))
+            OnPropertyChanged(NameOf(GrowlText))
             OnPropertyChanged(NameOf(Spatial))
             OnPropertyChanged(NameOf(LyricName))
             OnPropertyChanged(NameOf(ParameterName))
@@ -685,14 +778,14 @@ Namespace ViewModels
 
                 Dim parts = If(value, String.Empty).Split(","c, StringSplitOptions.RemoveEmptyEntries Or StringSplitOptions.TrimEntries)
                 If parts.Length <> sockets.Length Then
-                    Throw New FormatException($"需要 {sockets.Length} 个输入默认值（用逗号分隔）。")
+                    Throw New FormatException(LanguageService.TranslateFormat("需要 {0} 个输入默认值（用逗号分隔）。", sockets.Length))
                 End If
 
                 Dim values = New Double(parts.Length - 1) {}
                 For i As Integer = 0 To parts.Length - 1
                     Dim v As Double
                     If Not Double.TryParse(parts(i), NumberStyles.Float, CultureInfo.InvariantCulture, v) Then
-                        Throw New FormatException($"「{parts(i)}」不是数字。")
+                        Throw New FormatException(LanguageService.TranslateFormat("「{0}」不是数字。", parts(i)))
                     End If
                     values(i) = v
                 Next
@@ -716,7 +809,7 @@ Namespace ViewModels
                     Dim beat As Double
                     Dim val As Double
                     If pair.Length <> 2 OrElse Not Double.TryParse(pair(0), NumberStyles.Float, CultureInfo.InvariantCulture, beat) OrElse Not Double.TryParse(pair(1), NumberStyles.Float, CultureInfo.InvariantCulture, val) Then
-                        Throw New FormatException($"曲线节点「{part.Trim()}」应为 拍:值。")
+                        Throw New FormatException(LanguageService.TranslateFormat("曲线节点「{0}」应为 拍:值。", part.Trim()))
                     End If
                     points.Add(New ParameterCurvePoint With {.Beat = beat, .Value = val})
                 Next
@@ -1004,14 +1097,14 @@ Namespace ViewModels
         End Property
         Public ReadOnly Property OriginText As String
             Get
-                Return If(Entry.Origin = PluginOrigin.Official, "官方", "民间")
+                Return LanguageService.Translate(If(Entry.Origin = PluginOrigin.Official, "官方", "民间"))
             End Get
         End Property
         Public ReadOnly Property StatusText As String
             Get
-                If Not Entry.Enabled Then Return "已禁用"
-                If Entry.IsLoaded Then Return "已加载"
-                Return If(String.IsNullOrWhiteSpace(Entry.ErrorMessage), "未加载", $"错误：{Entry.ErrorMessage}")
+                If Not Entry.Enabled Then Return LanguageService.Translate("已禁用")
+                If Entry.IsLoaded Then Return LanguageService.Translate("已加载")
+                Return If(String.IsNullOrWhiteSpace(Entry.ErrorMessage), LanguageService.Translate("未加载"), LanguageService.TranslateFormat("错误：{0}", Entry.ErrorMessage))
             End Get
         End Property
         Public ReadOnly Property Capabilities As String
@@ -1114,8 +1207,8 @@ Namespace ViewModels
 
         Public ReadOnly Property Detail As String
             Get
-                Dim status = If(PluginAvailable, Model.InstrumentId, $"缺失插件:{Model.PluginId}")
-                Return $"{status} · {Model.Notes.Count} 音符 · 增益 {Model.MixGain:0.##}"
+                Dim status = If(PluginAvailable, Model.InstrumentId, LanguageService.TranslateFormat("缺失插件：{0}", Model.PluginId))
+                Return LanguageService.TranslateFormat("{0} · {1} 音符 · 增益 {2:0.##}", status, Model.Notes.Count, Model.MixGain)
             End Get
         End Property
 
@@ -1152,9 +1245,14 @@ Namespace ViewModels
         End Property
         Public ReadOnly Property StatusText As String
             Get
-                Return If(PluginAvailable, If(Model.Enabled, "启用", "旁通"), $"缺失插件 ({Model.PluginId})")
+                Return If(PluginAvailable, LanguageService.Translate(If(Model.Enabled, "启用", "旁通")), LanguageService.TranslateFormat("缺失插件 ({0})", Model.PluginId))
             End Get
         End Property
+
+        Public Sub Refresh()
+            OnPropertyChanged(NameOf(DisplayName))
+            OnPropertyChanged(NameOf(StatusText))
+        End Sub
 
         Public Property Enabled As Boolean
             Get
@@ -1250,13 +1348,25 @@ Namespace ViewModels
     End Class
 
     Public NotInheritable Class EngineBackendItem
+        Inherits ObservableObject
+
+        Private ReadOnly _rawName As String
+
         Public Sub New(backend As VocalB1.Core.Configuration.EngineBackend, name As String)
             Me.Backend = backend
-            Me.Name = name
+            _rawName = name
         End Sub
 
         Public ReadOnly Property Backend As VocalB1.Core.Configuration.EngineBackend
         Public ReadOnly Property Name As String
+            Get
+                Return LanguageService.Translate(_rawName)
+            End Get
+        End Property
+
+        Public Sub Refresh()
+            OnPropertyChanged(NameOf(Name))
+        End Sub
 
         Public Overrides Function ToString() As String
             Return Name

@@ -35,6 +35,9 @@ public sealed class VoiceSegment
     /// <summary>Keeps the unvoiced frames in the first half of this segment.</summary>
     public bool KeepUnvoicedHead { get; set; }
 
+    /// <summary>When true, softens consonant re-trigger and extends crossfade for smooth legato slurs.</summary>
+    public bool IsLegato { get; set; }
+
     /// <summary>Segment-level override: formant follow ratio; null = use global settings.</summary>
     public double[]? FollowRatio { get; set; }
 
@@ -100,6 +103,7 @@ public sealed class VoiceSegment
         BeatEnd = BeatEnd,
         Transition = Transition,
         KeepUnvoicedHead = KeepUnvoicedHead,
+        IsLegato = IsLegato,
         FollowRatio = FollowRatio?.ToArray(),
         BandRatios = BandRatios?.ToArray(),
         BreathyThr = BreathyThr,

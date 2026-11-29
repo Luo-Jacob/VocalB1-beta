@@ -934,6 +934,7 @@ static uint64_t compute_segment_hash(
         int out_len;
         int is_unvoiced;
         int has_spatial;
+        int is_legato;
         double bpm;
         double mix_gain;
         double dur_beats;
@@ -941,15 +942,16 @@ static uint64_t compute_segment_hash(
         double dst_pitch;
         double breath_gain;
         double formant_shift;
+        double growl;
         double transition_beats;
         double oto_offset_ms;
         double oto_consonant_ms;
         double oto_cutoff_ms;
     } meta = {
-        sample_rate, out_len, seg->is_unvoiced, has_spatial,
+        sample_rate, out_len, seg->is_unvoiced, has_spatial, seg->is_legato,
         bpm, mix_gain, seg->beat_end - seg->beat_start,
         seg->src_pitch_semitone, seg->dst_pitch_semitone,
-        seg->breath_gain, seg->formant_shift, seg->transition_beats,
+        seg->breath_gain, seg->formant_shift, seg->growl, seg->transition_beats,
         seg->oto_offset_ms, seg->oto_consonant_ms, seg->oto_cutoff_ms
     };
     h = fnv1a_hash_bytes(h, &meta, sizeof(meta));
@@ -1137,24 +1139,28 @@ static int synthesize_single_segment(
     int src_period = (int)llround((double)sample_rate / src_f0);
     if (src_period < 20) src_period = 20;
 
-    // Protect fixed consonant/plosive attack zone (oto_consonant_ms or ZCR detection)
-    int attack_keep = (seg->oto_consonant_ms > 1.0)
-        ? (int)llround(seg->oto_consonant_ms * 0.001 * (double)sample_rate)
-        : (int)(sample_rate * 0.045);
-    if (seg->oto_consonant_ms <= 1.0 && active_len > (int)(sample_rate * 0.08)) {
-        int probe = (int)(sample_rate * 0.065);
-        if (probe > active_len / 2) probe = active_len / 2;
-        int zc = 0;
-        for (int k = 1; k < probe; ++k) {
-            if ((src_mono[active_start + k] >= 0.0) != (src_mono[active_start + k - 1] >= 0.0)) zc++;
+    // Protect fixed consonant/plosive attack zone (oto_consonant_ms or ZCR detection),
+    // skipped for legato segments to keep slurs continuous.
+    int attack_keep = 0;
+    if (!seg->is_legato) {
+        attack_keep = (seg->oto_consonant_ms > 1.0)
+            ? (int)llround(seg->oto_consonant_ms * 0.001 * (double)sample_rate)
+            : (int)(sample_rate * 0.045);
+        if (seg->oto_consonant_ms <= 1.0 && active_len > (int)(sample_rate * 0.08)) {
+            int probe = (int)(sample_rate * 0.065);
+            if (probe > active_len / 2) probe = active_len / 2;
+            int zc = 0;
+            for (int k = 1; k < probe; ++k) {
+                if ((src_mono[active_start + k] >= 0.0) != (src_mono[active_start + k - 1] >= 0.0)) zc++;
+            }
+            double zcr = (double)zc / (double)probe;
+            if (zcr > 0.14) {
+                attack_keep = (int)(sample_rate * 0.065);
+            }
         }
-        double zcr = (double)zc / (double)probe;
-        if (zcr > 0.14) {
-            attack_keep = (int)(sample_rate * 0.065);
-        }
+        if (attack_keep > active_len / 2) attack_keep = active_len / 2;
+        if (attack_keep > out_len / 2) attack_keep = out_len / 2;
     }
-    if (attack_keep > active_len / 2) attack_keep = active_len / 2;
-    if (attack_keep > out_len / 2) attack_keep = out_len / 2;
 
     // Sustain loop inside vowel steady-state after attack_keep
     int loop_start = active_start + attack_keep;
@@ -1256,8 +1262,8 @@ static int synthesize_single_segment(
     }
     int last_f_idx = -1;
 
-    int fade_len = (int)(sample_rate * 0.015);
-    if (fade_len > out_len / 5) fade_len = out_len / 5;
+    int fade_len = (int)(sample_rate * (seg->is_legato ? 0.035 : 0.015));
+    if (fade_len > out_len / 3) fade_len = out_len / 3;
 
     for (int i = 0; i < out_len; ++i) {
         double dry = (win_sum[i] > 1e-6) ? (seg_buf[i] / win_sum[i]) : 0.0;
@@ -1298,6 +1304,14 @@ static int synthesize_single_segment(
             hp_prev += 0.22 * (lp_breath - hp_prev);
             double amp = env_follow * 0.075 * clamp_d(b_gain, 0.0, 3.0);
             val += air * amp;
+        }
+
+        if (seg->growl > 0.01) {
+            double g_amt = clamp_d(seg->growl, 0.0, 1.0);
+            double growl_phase = 2.0 * M_PI * (42.0 + 14.0 * g_amt) * ((double)global_sample / (double)sample_rate);
+            double g_mod = 1.0 - 0.35 * g_amt * (0.5 - 0.5 * sin(growl_phase));
+            val *= g_mod;
+            val = (1.0 - 0.35 * g_amt) * val + (0.35 * g_amt) * tanh(val * (1.0 + 2.2 * g_amt));
         }
 
         double env = 1.0;

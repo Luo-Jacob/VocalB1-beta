@@ -12,6 +12,7 @@
     <Geometry x:Key="IconPalette">M8,2.5 C4.8,2.5 2.5,4.9 2.5,8 C2.5,11.1 4.9,13.5 8,13.5 C9.1,13.5 9.8,12.8 9.8,11.8 C9.8,11.1 9.4,10.7 9.4,10.1 C9.4,9.5 9.9,9 10.6,9 H11.8 C12.9,9 13.5,8.3 13.5,7.2 C13.5,4.4 11.1,2.5 8,2.5 Z</Geometry>
     <Geometry x:Key="IconTheme">M8,3 V4.2 M8,11.8 V13 M3,8 H4.2 M11.8,8 H13 M4.5,4.5 L5.4,5.4 M10.6,10.6 L11.5,11.5 M11.5,4.5 L10.6,5.4 M5.4,10.6 L4.5,11.5 M8,5.5 A2.5,2.5 0 1 1 7.99,5.5 Z</Geometry>
     <Geometry x:Key="IconHelp">M8,2.5 A5.5,5.5 0 1 1 7.99,2.5 Z M6.6,6.3 C6.6,5.4 7.3,4.8 8.1,4.8 C8.9,4.8 9.5,5.3 9.5,6.1 C9.5,7.1 8,7.4 8,8.7 M8,10.8 V11.1</Geometry>
+    <Geometry x:Key="IconUpdate">M8,2.5 V9.5 M5.5,7 L8,9.5 L10.5,7 M3.5,11.5 V13 H12.5 V11.5</Geometry>
 
     <Geometry x:Key="IconPlay">M5,3.5 L12.5,8 L5,12.5 Z</Geometry>
     <Geometry x:Key="IconStop">M4.5,4.5 H11.5 V11.5 H4.5 Z</Geometry>

@@ -99,31 +99,30 @@
                                 ToolTip="停止播放" WindowChrome.IsHitTestVisibleInChrome="True">
                             <Path Style="{StaticResource HollowIconPath}" Data="{StaticResource IconStop}" />
                         </Button>
-                        <ToggleButton Content="循环" IsChecked="{Binding LoopEnabled}" Margin="3,0,0,0" Padding="5,2" FontSize="11"
+                        <ToggleButton Content="循环" IsChecked="{Binding LoopEnabled}" Margin="3,0,0,0" Padding="6,3" FontSize="11"
                                       ToolTip="开启/关闭区间循环播放（右键音符可快速设为循环区间）" WindowChrome.IsHitTestVisibleInChrome="True" />
-                        <ToggleButton Content="节拍" IsChecked="{Binding MetronomeEnabled}" Margin="3,0,0,0" Padding="5,2" FontSize="11"
+                        <ToggleButton Content="节拍" IsChecked="{Binding MetronomeEnabled}" Margin="3,0,0,0" Padding="6,3" FontSize="11"
                                       ToolTip="播放时开启节拍器提示音" WindowChrome.IsHitTestVisibleInChrome="True" />
-                        <ToggleButton Content="人声总线" IsChecked="{Binding VocalBusEnabled}" Margin="3,0,0,0" Padding="5,2" FontSize="11"
-                                      ToolTip="C11 原生消齿音 / 压限 / 立体声混响母带总线" WindowChrome.IsHitTestVisibleInChrome="True" />
-                        <ToggleButton x:Name="VocalBusMixerToggle" Content="调音台" Margin="3,0,0,0" Padding="5,2" FontSize="11"
-                                      ToolTip="展开 C11 人声总线调音台（消齿音 / 压限 / 混响）" WindowChrome.IsHitTestVisibleInChrome="True" />
+                        <ToggleButton x:Name="VocalBusMixerToggle" Content="人声总线 ▾" Margin="3,0,0,0" Padding="6,3" FontSize="11"
+                                      ToolTip="配置并开关 C11 原生人声母带总线（消齿音 / 压限 / 混响）" WindowChrome.IsHitTestVisibleInChrome="True" />
                         <Popup IsOpen="{Binding IsChecked, ElementName=VocalBusMixerToggle, Mode=TwoWay}"
                                PlacementTarget="{Binding ElementName=VocalBusMixerToggle}"
                                Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
                             <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                                    BorderThickness="1" CornerRadius="8" Padding="12" Width="260">
+                                    BorderThickness="1" CornerRadius="8" Padding="12" Width="264">
                                 <StackPanel>
-                                    <TextBlock Text="人声总线调音台 (C11)" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,8" />
+                                    <TextBlock Text="人声总线调音台 (C11)" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,6" />
+                                    <CheckBox Content="启用 C11 人声母带总线" IsChecked="{Binding VocalBusEnabled}" Margin="0,0,0,8" />
                                     <DockPanel Margin="0,2">
-                                        <TextBlock Text="消齿音" Width="62" VerticalAlignment="Center" FontSize="11" />
+                                        <TextBlock Text="消齿音" Width="76" VerticalAlignment="Center" FontSize="11" />
                                         <Slider Minimum="0" Maximum="1" SmallChange="0.02" Value="{Binding VocalBusDeEsser}" />
                                     </DockPanel>
                                     <DockPanel Margin="0,4">
-                                        <TextBlock Text="压限" Width="62" VerticalAlignment="Center" FontSize="11" />
+                                        <TextBlock Text="压限" Width="76" VerticalAlignment="Center" FontSize="11" />
                                         <Slider Minimum="0" Maximum="1" SmallChange="0.02" Value="{Binding VocalBusCompressor}" />
                                     </DockPanel>
                                     <DockPanel Margin="0,4,0,8">
-                                        <TextBlock Text="混响" Width="62" VerticalAlignment="Center" FontSize="11" />
+                                        <TextBlock Text="混响" Width="76" VerticalAlignment="Center" FontSize="11" />
                                         <Slider Minimum="0" Maximum="0.65" SmallChange="0.02" Value="{Binding VocalBusReverbWet}" />
                                     </DockPanel>
                                     <Button Content="恢复默认" Command="{Binding ResetVocalBusCommand}" HorizontalAlignment="Right" FontSize="11" />
@@ -208,6 +207,10 @@
                     <Button Style="{StaticResource IconToolButton}" Command="{Binding OpenHelpCommand}"
                             ToolTip="帮助文档" WindowChrome.IsHitTestVisibleInChrome="True">
                         <Path Style="{StaticResource HollowIconPath}" Data="{StaticResource IconHelp}" />
+                    </Button>
+                    <Button Style="{StaticResource IconToolButton}" Command="{Binding CheckForUpdatesCommand}"
+                            ToolTip="检查更新 (GitHub)" WindowChrome.IsHitTestVisibleInChrome="True">
+                        <Path Style="{StaticResource HollowIconPath}" Data="{StaticResource IconUpdate}" />
                     </Button>
                     <Border Width="1" Height="16" Background="{DynamicResource BorderBrush}" Margin="4,0,0,0" />
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Stretch">
@@ -446,8 +449,6 @@
                         </StackPanel>
 
                         <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,6,0,6">
-                            <TextBlock Text="BPM" VerticalAlignment="Center" Margin="0,0,0,4" />
-                            <TextBox Width="58" Margin="4,0,10,4" Text="{Binding Bpm, UpdateSourceTrigger=LostFocus}" />
                             <TextBlock Text="拍/小节" VerticalAlignment="Center" Margin="0,0,0,4" />
                             <TextBox Width="42" Margin="4,0,10,4" Text="{Binding BeatsPerBar, UpdateSourceTrigger=LostFocus}" />
                             <TextBlock Text="单位" VerticalAlignment="Center" Margin="0,0,0,4" />
@@ -466,14 +467,35 @@
                             </ComboBox>
                             <Button Content="导入 BGM" Margin="10,0,0,4" Command="{Binding ImportBgmCommand}" />
                             <Button Content="清除 BGM" Margin="4,0,0,4" Command="{Binding ClearBgmCommand}" />
-                            <Button Content="哼唱扒谱" Margin="6,0,0,4" Command="{Binding ImportHummingWavCommand}"
-                                    ToolTip="导入清唱/哼唱 WAV，用 C11 自动识别音符与连续 PIT 曲线" />
-                            <Button Content="分轨导出" Margin="4,0,0,4" Command="{Binding ExportStemsCommand}"
-                                    ToolTip="将人声干声、乐器轨与总混 WAV 分别导出到文件夹" />
-                            <Button Content="一键和声" Margin="4,0,0,4" Command="{Binding GenerateHarmonyCommand}"
-                                    ToolTip="为当前主唱一键生成三度/五度/八度和声或双轨合唱" />
-                            <TextBlock Text="{Binding BgmName}" Margin="6,0,0,4" VerticalAlignment="Center"
-                                       MaxWidth="110" TextTrimming="CharacterEllipsis"
+                            <ToggleButton x:Name="ToolsExportToggle" Content="工具与导出 ▾" Margin="6,0,0,4"
+                                          ToolTip="BGM 测速、哼唱扒谱、自动和声、分轨导出与字幕导出" />
+                            <Popup IsOpen="{Binding IsChecked, ElementName=ToolsExportToggle, Mode=TwoWay}"
+                                   PlacementTarget="{Binding ElementName=ToolsExportToggle}"
+                                   Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
+                                <Border Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                        BorderThickness="1" CornerRadius="8" Padding="8" MinWidth="188">
+                                    <StackPanel>
+                                        <Button Content="测速 BPM" Margin="0,0,0,4" HorizontalContentAlignment="Left"
+                                                Command="{Binding DetectBgmBpmCommand}" Click="OnToolsPopupActionClick"
+                                                ToolTip="自动分析已导入 BGM 的节拍速度并更新工程 BPM" />
+                                        <Button Content="哼唱扒谱" Margin="0,0,0,4" HorizontalContentAlignment="Left"
+                                                Command="{Binding ImportHummingWavCommand}" Click="OnToolsPopupActionClick"
+                                                ToolTip="导入清唱/哼唱 WAV，用 C11 自动识别音符与连续 PIT 曲线" />
+                                        <Button Content="一键和声" Margin="0,0,0,6" HorizontalContentAlignment="Left"
+                                                Command="{Binding GenerateHarmonyCommand}" Click="OnToolsPopupActionClick"
+                                                ToolTip="为当前主唱一键生成三度/五度/八度和声或双轨合唱" />
+                                        <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,0,0,6" />
+                                        <Button Content="分轨导出" Margin="0,0,0,4" HorizontalContentAlignment="Left"
+                                                Command="{Binding ExportStemsCommand}" Click="OnToolsPopupActionClick"
+                                                ToolTip="将人声干声、乐器轨与总混 WAV 分别导出到文件夹" />
+                                        <Button Content="导出字幕" Margin="0" HorizontalContentAlignment="Left"
+                                                Command="{Binding ExportSubtitleCommand}" Click="OnToolsPopupActionClick"
+                                                ToolTip="将当前歌词音符与时间轴导出为 .lrc 或 .srt 字幕文件" />
+                                    </StackPanel>
+                                </Border>
+                            </Popup>
+                            <TextBlock Text="{Binding BgmName}" Margin="8,0,0,4" VerticalAlignment="Center"
+                                       MaxWidth="130" TextTrimming="CharacterEllipsis"
                                        Foreground="{DynamicResource DimBrush}"
                                        ToolTip="{Binding BgmName}" />
                         </WrapPanel>
@@ -882,7 +904,6 @@
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
 
                                         <TextBlock Grid.Row="0" Text="名称" VerticalAlignment="Center" />
@@ -890,10 +911,18 @@
                                                  Text="{Binding SelectedSinger.Name, UpdateSourceTrigger=LostFocus}" />
 
                                         <TextBlock Grid.Row="1" Text="声库" VerticalAlignment="Center" />
-                                        <ComboBox Grid.Row="1" Grid.Column="1" Margin="0,3"
-                                                  ItemsSource="{Binding Voicebanks}" DisplayMemberPath="Name"
-                                                  SelectedValuePath="Path"
-                                                  SelectedValue="{Binding SelectedSingerVoicebank, Mode=TwoWay}" />
+                                        <Grid Grid.Row="1" Grid.Column="1" Margin="0,3">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <ComboBox ItemsSource="{Binding Voicebanks}" DisplayMemberPath="Name"
+                                                      SelectedValuePath="Path"
+                                                      SelectedValue="{Binding SelectedSingerVoicebank, Mode=TwoWay}" />
+                                            <Button Grid.Column="1" Content="oto.ini 校准" Margin="6,0,0,0"
+                                                    Command="{Binding OpenOtoEditorCommand}"
+                                                    ToolTip="打开可视化波形与 oto.ini 时间标线校准器" />
+                                        </Grid>
 
                                         <TextBlock Grid.Row="2" Text="歌词" VerticalAlignment="Center" />
                                         <ComboBox Grid.Row="2" Grid.Column="1" Margin="0,3"
@@ -905,17 +934,13 @@
                                                   ItemsSource="{Binding ParameterSets}" DisplayMemberPath="Name"
                                                   SelectedItem="{Binding SelectedSingerParameter, Mode=TwoWay}" />
 
-                                        <TextBlock Grid.Row="4" Text="混音增益" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Row="4" Text="启用" VerticalAlignment="Center" />
                                         <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Margin="0,3">
-                                            <Slider Width="240" Minimum="0" Maximum="2" SmallChange="0.01"
-                                                    Value="{Binding SelectedSinger.MixGain}" />
-                                            <TextBlock Text="{Binding SelectedSinger.MixGainText}" Margin="8,0,0,0"
-                                                       VerticalAlignment="Center" />
+                                            <CheckBox VerticalAlignment="Center"
+                                                      Content="参与渲染" IsChecked="{Binding SelectedSinger.Enabled}" />
+                                            <CheckBox Margin="14,0,0,0" VerticalAlignment="Center"
+                                                      Content="独奏 (Solo)" IsChecked="{Binding SelectedSinger.Solo}" />
                                         </StackPanel>
-
-                                        <TextBlock Grid.Row="5" Text="启用" VerticalAlignment="Center" />
-                                        <CheckBox Grid.Row="5" Grid.Column="1" Margin="0,3" VerticalAlignment="Center"
-                                                  Content="参与渲染" IsChecked="{Binding SelectedSinger.Enabled}" />
                                     </Grid>
 
                                     <WrapPanel Orientation="Horizontal" Margin="0,10,0,0">
@@ -924,6 +949,79 @@
                                         <Button Content="删除歌手" Command="{Binding RemoveSingerCommand}" Margin="0,0,6,4" />
                                         <Button Content="一键和声" Command="{Binding GenerateHarmonyCommand}" Margin="0,0,0,4" />
                                     </WrapPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource DawCard}" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <TextBlock Text="多轨人声混音台" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="在此集中调节所有歌手轨道的开关 (M)、独奏 (S)、音量、声像、声线偏移与怒音质感。"
+                                               Foreground="{DynamicResource DimBrush}" TextWrapping="Wrap" FontSize="11" Margin="0,0,0,8" />
+                                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                                        <StackPanel MinWidth="680">
+                                            <Grid Margin="0,0,0,4">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="34" />
+                                                    <ColumnDefinition Width="38" />
+                                                    <ColumnDefinition Width="120" />
+                                                    <ColumnDefinition Width="124" />
+                                                    <ColumnDefinition Width="112" />
+                                                    <ColumnDefinition Width="128" />
+                                                    <ColumnDefinition Width="110" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="M" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource DimBrush}" HorizontalAlignment="Center" />
+                                                <TextBlock Grid.Column="1" Text="S" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource DimBrush}" HorizontalAlignment="Center" />
+                                                <TextBlock Grid.Column="2" Text="轨道 / 歌手" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource DimBrush}" Margin="4,0" />
+                                                <TextBlock Grid.Column="3" Text="音量" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource DimBrush}" Margin="4,0" />
+                                                <TextBlock Grid.Column="4" Text="声像" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource DimBrush}" Margin="4,0" />
+                                                <TextBlock Grid.Column="5" Text="声线" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource DimBrush}" Margin="4,0" />
+                                                <TextBlock Grid.Column="6" Text="怒音" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource DimBrush}" Margin="4,0" />
+                                            </Grid>
+                                            <ItemsControl ItemsSource="{Binding Singers}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,6">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="34" />
+                                                                    <ColumnDefinition Width="38" />
+                                                                    <ColumnDefinition Width="120" />
+                                                                    <ColumnDefinition Width="124" />
+                                                                    <ColumnDefinition Width="112" />
+                                                                    <ColumnDefinition Width="128" />
+                                                                    <ColumnDefinition Width="110" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <ToggleButton Grid.Column="0" Content="M" Width="28" Margin="0" Padding="0,2"
+                                                                              IsChecked="{Binding Muted, Mode=TwoWay}"
+                                                                              ToolTip="静音此轨道" />
+                                                                <ToggleButton Grid.Column="1" Content="S" Width="28" Margin="0" Padding="0,2"
+                                                                              IsChecked="{Binding Solo, Mode=TwoWay}"
+                                                                              ToolTip="独奏此轨道（仅渲染 Solo 轨道）" />
+                                                                <TextBlock Grid.Column="2" Text="{Binding Name}" FontWeight="SemiBold"
+                                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="4,0" />
+                                                                <DockPanel Grid.Column="3" Margin="4,0" VerticalAlignment="Center">
+                                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding MixGainText}" Width="34" FontSize="11" TextAlignment="Right" VerticalAlignment="Center" Margin="4,0,0,0" />
+                                                                    <Slider Minimum="0" Maximum="2" SmallChange="0.02" Value="{Binding MixGain}" VerticalAlignment="Center" />
+                                                                </DockPanel>
+                                                                <DockPanel Grid.Column="4" Margin="4,0" VerticalAlignment="Center">
+                                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding PanText}" Width="30" FontSize="11" TextAlignment="Right" VerticalAlignment="Center" Margin="4,0,0,0" />
+                                                                    <Slider Minimum="-1" Maximum="1" SmallChange="0.05" Value="{Binding Pan}" VerticalAlignment="Center" />
+                                                                </DockPanel>
+                                                                <DockPanel Grid.Column="5" Margin="4,0" VerticalAlignment="Center">
+                                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding FormantShiftText}" Width="44" FontSize="11" TextAlignment="Right" VerticalAlignment="Center" Margin="4,0,0,0" />
+                                                                    <Slider Minimum="-12" Maximum="12" SmallChange="0.5" Value="{Binding FormantShift}" VerticalAlignment="Center" />
+                                                                </DockPanel>
+                                                                <DockPanel Grid.Column="6" Margin="4,0" VerticalAlignment="Center">
+                                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding GrowlText}" Width="34" FontSize="11" TextAlignment="Right" VerticalAlignment="Center" Margin="4,0,0,0" />
+                                                                    <Slider Minimum="0" Maximum="1" SmallChange="0.02" Value="{Binding Growl}" VerticalAlignment="Center" />
+                                                                </DockPanel>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </ScrollViewer>
                                 </StackPanel>
                             </Border>
 
@@ -1193,16 +1291,24 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Ellipse Width="7" Height="7" Fill="{DynamicResource DataBrush}" Margin="0,0,8,0" />
-                    <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" FontSize="11" />
-                    <TextBlock Text="· 渲染中" Margin="10,0,0,0" Foreground="{DynamicResource AccentBrush}"
+                <Grid Grid.Column="0" Margin="0,0,12,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Ellipse Grid.Column="0" Width="7" Height="7" Fill="{DynamicResource DataBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding StatusText}" VerticalAlignment="Center" FontSize="11"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding StatusText}" />
+                    <TextBlock Grid.Column="2" Text="· 渲染中" Margin="10,0,0,0" Foreground="{DynamicResource AccentBrush}"
                                VerticalAlignment="Center" FontSize="11"
                                Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
-                    <Border Width="1" Height="12" Background="{DynamicResource BorderBrush}" Margin="10,0,10,0" />
-                    <TextBlock Text="{Binding RenderPerfText}" VerticalAlignment="Center" FontSize="11"
-                               Foreground="{DynamicResource DimBrush}" />
-                </StackPanel>
+                    <Border Grid.Column="3" Width="1" Height="12" Background="{DynamicResource BorderBrush}" Margin="10,0,10,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="4" Text="{Binding RenderPerfText}" VerticalAlignment="Center" FontSize="11"
+                               Foreground="{DynamicResource DimBrush}" MaxWidth="280" TextTrimming="CharacterEllipsis" />
+                </Grid>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Content="历史" Height="22" Padding="6,1" FontSize="11" Margin="0,0,6,0"
                             Command="{Binding ShowUndoHistoryCommand}" ToolTip="查看可撤销的操作历史时间线" />

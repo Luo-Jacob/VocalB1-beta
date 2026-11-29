@@ -61,6 +61,8 @@ public sealed class SynthesisSettings
     // [8] Jitter/shimmer intensity (0~100, added on top of the voicebank's measured jitter/shimmer)
     public double Jitter { get; set; } = 0.0;
     public double Shimmer { get; set; } = 0.0;
+    public double FormantShift { get; set; } = 0.0;
+    public double Growl { get; set; } = 0.0;
 
     // [9] Output
     public double EdgeFadeMs { get; set; } = 12.0;

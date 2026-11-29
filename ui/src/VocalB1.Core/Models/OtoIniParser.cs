@@ -6,14 +6,14 @@ namespace VocalB1.Core.Models;
 /// <summary>Parsed entry from a UTAU <c>oto.ini</c> voicebank timing configuration.</summary>
 public sealed class OtoEntry
 {
-    public string FileName { get; init; } = string.Empty;
-    public string FullPath { get; init; } = string.Empty;
-    public string Alias { get; init; } = string.Empty;
-    public double OffsetMs { get; init; }
-    public double ConsonantMs { get; init; }
-    public double CutoffMs { get; init; }
-    public double PreutteranceMs { get; init; }
-    public double OverlapMs { get; init; }
+    public string FileName { get; set; } = string.Empty;
+    public string FullPath { get; set; } = string.Empty;
+    public string Alias { get; set; } = string.Empty;
+    public double OffsetMs { get; set; }
+    public double ConsonantMs { get; set; }
+    public double CutoffMs { get; set; }
+    public double PreutteranceMs { get; set; }
+    public double OverlapMs { get; set; }
 }
 
 /// <summary>Parses standard UTAU <c>oto.ini</c> files (UTF-8, Shift-JIS, or GBK).</summary>
@@ -80,6 +80,52 @@ public static class OtoIniParser
         }
 
         return results;
+    }
+
+    public static void SaveFile(string otoIniPath, IEnumerable<OtoEntry> entries)
+    {
+        var dir = Path.GetDirectoryName(otoIniPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+
+        var sb = new StringBuilder();
+        foreach (var entry in entries)
+        {
+            if (string.IsNullOrWhiteSpace(entry.FileName))
+                continue;
+            var fileName = entry.FileName.Trim();
+            var alias = (entry.Alias ?? string.Empty).Trim();
+            sb.Append(fileName).Append('=')
+              .Append(alias).Append(',')
+              .Append(entry.OffsetMs.ToString("0.##", CultureInfo.InvariantCulture)).Append(',')
+              .Append(entry.ConsonantMs.ToString("0.##", CultureInfo.InvariantCulture)).Append(',')
+              .Append(entry.CutoffMs.ToString("0.##", CultureInfo.InvariantCulture)).Append(',')
+              .Append(entry.PreutteranceMs.ToString("0.##", CultureInfo.InvariantCulture)).Append(',')
+              .Append(entry.OverlapMs.ToString("0.##", CultureInfo.InvariantCulture))
+              .AppendLine();
+        }
+
+        File.WriteAllText(otoIniPath, sb.ToString(), new UTF8Encoding(false));
+    }
+
+    public static List<string> FindOtoFiles(string voicebankRoot)
+    {
+        var list = new List<string>();
+        if (string.IsNullOrWhiteSpace(voicebankRoot) || !Directory.Exists(voicebankRoot))
+            return list;
+
+        var rootOto = Path.Combine(voicebankRoot, "oto.ini");
+        if (File.Exists(rootOto))
+            list.Add(rootOto);
+
+        foreach (var subDir in Directory.GetDirectories(voicebankRoot))
+        {
+            var subOto = Path.Combine(subDir, "oto.ini");
+            if (File.Exists(subOto))
+                list.Add(subOto);
+        }
+
+        return list;
     }
 
     private static string ReadTextAutoEncoding(string filePath)

@@ -37,6 +37,12 @@ public sealed class SingerRenderPlan
 
     public double MixGain { get; init; }
 
+    public double Pan { get; init; }
+
+    public double SingerFormantShift { get; init; }
+
+    public double SingerGrowl { get; init; }
+
     /// <summary>Per-frame curves keyed by canonical parameter key (only curveable / formant keys).</summary>
     public Dictionary<string, double[]> Curves { get; } = new(StringComparer.Ordinal);
 
@@ -123,6 +129,9 @@ public sealed class SingerRenderPlan
                 SampleRate = parameters.Base.SampleRate,
                 BitDepth = parameters.Base.BitDepth,
                 MixGain = double.IsFinite(singer.MixGain) ? singer.MixGain : 1.0,
+                Pan = double.IsFinite(singer.Pan) ? Math.Clamp(singer.Pan, -1.0, 1.0) : 0.0,
+                SingerFormantShift = double.IsFinite(singer.FormantShift) ? Math.Clamp(singer.FormantShift, -12.0, 12.0) : 0.0,
+                SingerGrowl = double.IsFinite(singer.Growl) ? Math.Clamp(singer.Growl, 0.0, 1.0) : 0.0,
                 Segments = segments,
                 PitchLine = lyric.BuildRenderPitchLine(),
                 Settings = parameters.Base.Clone(),
@@ -237,6 +246,13 @@ public sealed class SingerRenderPlan
                 plan.SpatialGain = spatial.Gain;
                 plan.SpatialCutoffHz = spatial.CutoffHz;
             }
+            else if (Math.Abs(plan.Pan) > 1e-4)
+            {
+                plan.HasSpatial = true;
+                plan.SpatialPan = Enumerable.Repeat(plan.Pan, frameCount).ToArray();
+                plan.SpatialGain = Enumerable.Repeat(1.0, frameCount).ToArray();
+                plan.SpatialCutoffHz = Enumerable.Repeat(20000.0, frameCount).ToArray();
+            }
 
             ApplyCurveMeans(plan);
             return plan;
@@ -295,6 +311,8 @@ public sealed class SingerRenderPlan
                 case "shimmer": settings.Shimmer = mean; break;
                 case "matchRmsTo": settings.MatchRmsTo = mean; break;
                 case "bandWidthHz": settings.BandWidthHz = mean; break;
+                case "formantShift": settings.FormantShift = mean; break;
+                case "growl": settings.Growl = mean; break;
                 default:
                     if (key.StartsWith("followRatio.", StringComparison.Ordinal))
                         settings.FollowRatio[Index(key)] = mean;

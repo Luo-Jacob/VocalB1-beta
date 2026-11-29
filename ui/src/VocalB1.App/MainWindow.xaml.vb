@@ -259,4 +259,10 @@ Partial Public Class MainWindow
             prefs.Save()
         End If
     End Sub
+
+    Private Sub OnToolsPopupActionClick(sender As Object, e As RoutedEventArgs)
+        If ToolsExportToggle IsNot Nothing Then
+            ToolsExportToggle.IsChecked = False
+        End If
+    End Sub
 End Class

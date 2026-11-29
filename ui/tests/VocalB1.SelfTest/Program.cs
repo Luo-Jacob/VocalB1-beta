@@ -1867,6 +1867,85 @@ internal static class Program
             var warmMs = client.LastRenderElapsedMs;
             Check($"C 引擎基准：8 音段多线程 AVX2 合成 ({coldMs}ms) / 音段增量缓存 ({warmMs}ms)",
                 File.Exists(bResWarm.OutputPath) && client.LastCacheHits > 0, $"cold={coldMs}ms, warm={warmMs}ms, hits={client.LastCacheHits}");
+
+            // 1. oto.ini SaveFile + ParseFile round-trip
+            var savedOtoPath = Path.Combine(tmpDir, "saved_oto.ini");
+            OtoIniParser.SaveFile(savedOtoPath, otoEntries);
+            var reloadedOto = OtoIniParser.ParseFile(savedOtoPath);
+            Check("oto.ini：写回保存与重新解析往返一致",
+                reloadedOto.Count == 2
+                && reloadedOto[0].Alias == "- あ"
+                && Math.Abs(reloadedOto[0].OffsetMs - 45.0) < 0.01
+                && Math.Abs(reloadedOto[1].OverlapMs - 25.0) < 0.01);
+
+            // 2. SubtitleExporter (.lrc & .srt)
+            var subLyric = new LyricDocument
+            {
+                Name = "SubTest",
+                Segments =
+                [
+                    new VoiceSegment { Audio = samplePath, LyricOverride = "你", BeatStart = 1.0, BeatEnd = 2.0 },
+                    new VoiceSegment { Audio = samplePath, LyricOverride = "好", BeatStart = 2.0, BeatEnd = 3.0 },
+                    new VoiceSegment { Audio = samplePath, LyricOverride = "世", BeatStart = 6.0, BeatEnd = 7.0 },
+                    new VoiceSegment { Audio = samplePath, LyricOverride = "界", BeatStart = 7.0, BeatEnd = 8.0 }
+                ]
+            };
+            var lrcText = SubtitleExporter.ToLrc(subLyric, 120.0);
+            var srtText = SubtitleExporter.ToSrt(subLyric, 120.0);
+            Check("字幕导出：LRC 与 SRT 时间轴及歌词格式正确",
+                lrcText.Contains("[00:00.00]你 好")
+                && lrcText.Contains("[00:02.50]世 界")
+                && srtText.Contains("00:00:00,000 --> 00:00:01,000")
+                && srtText.Contains("世 界"));
+
+            // 3. BpmEstimator on synthetic 120 BPM drum pulse (4 seconds at 22050 Hz)
+            const int bpmSr = 22050;
+            var pulse = new double[bpmSr * 6];
+            var beatStep = bpmSr / 2; // 0.5s = 120 BPM
+            for (var b = 0; b * beatStep < pulse.Length; b++)
+            {
+                var pStart = b * beatStep;
+                for (var k = 0; k < 800 && pStart + k < pulse.Length; k++)
+                    pulse[pStart + k] = Math.Sin(2 * Math.PI * 160.0 * k / bpmSr) * Math.Exp(-k / 200.0);
+            }
+            var estBpm = BpmEstimator.EstimateBpmFromSamples(pulse, bpmSr);
+            Check("BGM 测速：120 BPM 脉冲序列估算误差在 ±4 BPM 以内",
+                estBpm is >= 116.0 and <= 124.0, $"estimated={estBpm:0.0}");
+
+            // 4. SingerDocument (Solo, Pan, FormantShift, Growl) & VoiceSegment.IsLegato JSON round-trip
+            var rtDoc = new ProjectDocument { Name = "MixerRT", Bpm = 120 };
+            var rtLyric = new LyricDocument
+            {
+                Name = "L",
+                Segments = [new VoiceSegment { Audio = samplePath, BeatStart = 1.0, BeatEnd = 2.0, IsLegato = true }]
+            };
+            var rtParam = new ParameterSet { Name = "P" };
+            var rtSinger = new SingerDocument
+            {
+                Name = "S", LibraryRoot = tmpDir, LyricId = rtLyric.Id, ParameterSetId = rtParam.Id,
+                Solo = true, Pan = -0.65, FormantShift = -3.5, Growl = 0.72
+            };
+            rtDoc.Lyrics.Add(rtLyric);
+            rtDoc.ParameterSets.Add(rtParam);
+            rtDoc.Singers.Add(rtSinger);
+            var rtLoaded = ProjectJson.Deserialize(ProjectJson.Serialize(rtDoc));
+            var rtS = rtLoaded.Singers[0];
+            Check("混音与声线模型：Solo/Pan/FormantShift/Growl 与 Legato JSON 往返保留",
+                rtS.Solo
+                && Math.Abs(rtS.Pan + 0.65) < 1e-4
+                && Math.Abs(rtS.FormantShift + 3.5) < 1e-4
+                && Math.Abs(rtS.Growl - 0.72) < 1e-4
+                && rtLoaded.Lyrics[0].Segments[0].IsLegato);
+
+            // 5. SingerRenderPlan static Pan -> HasSpatial = true + C11 Growl/Legato render
+            var rtPlan = SingerRenderPlan.Build(rtLoaded, rtS, 0, 1);
+            var rtWav = Path.Combine(tmpDir, "growl_legato.wav");
+            var rtRes = await client.RenderAsync(new RenderRequest(rtLoaded, rtPlan, rtWav));
+            Check("渲染管线：静态 Pan 触发立体声空间 + C11 怒音/连音合成通过",
+                rtPlan.HasSpatial
+                && rtPlan.SpatialPan.Length == rtPlan.FrameCount
+                && Math.Abs(rtPlan.SpatialPan[0] + 0.65) < 1e-4
+                && File.Exists(rtRes.OutputPath));
         }
         finally
         {

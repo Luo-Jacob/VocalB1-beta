@@ -7,6 +7,9 @@ Imports System.Text.RegularExpressions
 Imports System.Windows
 Imports System.Windows.Controls
 Imports System.Windows.Data
+Imports System.Windows.Media
+Imports System.Windows.Media.Media3D
+Imports System.Windows.Threading
 
 Namespace Services
 
@@ -43,6 +46,7 @@ Namespace Services
         Private ReadOnly Packs As New Dictionary(Of String, LanguagePack)(StringComparer.OrdinalIgnoreCase)
         Private ReadOnly ExternalPaths As New List(Of String)()
         Private ReadOnly Originals As New ConditionalWeakTable(Of DependencyObject, Dictionary(Of DependencyProperty, String))()
+        Private ReadOnly HookedDynamicNodes As New ConditionalWeakTable(Of DependencyObject, Object)()
 
         Private _languagesDirectory As String
         Private _initialized As Boolean
@@ -151,14 +155,45 @@ Namespace Services
             If Application.Current Is Nothing Then Return
             For Each w As Window In Application.Current.Windows
                 Apply(w)
+                Dim target = w
+                w.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, Sub() Apply(target))
             Next
         End Sub
 
         Public Sub Apply(root As DependencyObject)
-            Walk(root)
+            If root Is Nothing Then Return
+            Dim visited = New HashSet(Of DependencyObject)()
+            Walk(root, visited)
         End Sub
 
-        Private Sub Walk(node As DependencyObject)
+        Private Sub HookDynamicSubtree(node As DependencyObject)
+            Dim existing As Object = Nothing
+            If HookedDynamicNodes.TryGetValue(node, existing) Then Return
+            HookedDynamicNodes.Add(node, New Object())
+
+            Dim pop = TryCast(node, System.Windows.Controls.Primitives.Popup)
+            If pop IsNot Nothing Then
+                AddHandler pop.Opened, Sub()
+                                           If pop.Child IsNot Nothing Then
+                                               Apply(pop.Child)
+                                               pop.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, Sub()
+                                                                                                         If pop.Child IsNot Nothing Then Apply(pop.Child)
+                                                                                                     End Sub)
+                                           End If
+                                       End Sub
+            End If
+
+            Dim tabs = TryCast(node, TabControl)
+            If tabs IsNot Nothing Then
+                AddHandler tabs.SelectionChanged, Sub()
+                                                      tabs.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, Sub() Apply(tabs))
+                                                  End Sub
+            End If
+        End Sub
+
+        Private Sub Walk(node As DependencyObject, visited As HashSet(Of DependencyObject))
+            If node Is Nothing OrElse Not visited.Add(node) Then Return
+
             Dim w = TryCast(node, Window)
             If w IsNot Nothing Then Localize(w, Window.TitleProperty)
 
@@ -168,24 +203,43 @@ Namespace Services
             Dim hdr = TryCast(node, HeaderedContentControl)
             If hdr IsNot Nothing Then Localize(hdr, HeaderedContentControl.HeaderProperty)
 
+            Dim hic = TryCast(node, HeaderedItemsControl)
+            If hic IsNot Nothing Then Localize(hic, HeaderedItemsControl.HeaderProperty)
+
             Dim cc = TryCast(node, ContentControl)
             If cc IsNot Nothing Then Localize(cc, ContentControl.ContentProperty)
 
             Dim fe = TryCast(node, FrameworkElement)
             If fe IsNot Nothing Then
                 LocalizeToolTip(fe)
-                If fe.ContextMenu IsNot Nothing Then Walk(fe.ContextMenu)
+                If fe.ContextMenu IsNot Nothing Then Walk(fe.ContextMenu, visited)
             End If
 
             Dim pop = TryCast(node, System.Windows.Controls.Primitives.Popup)
-            If pop IsNot Nothing AndAlso pop.Child IsNot Nothing Then
-                Walk(pop.Child)
+            If pop IsNot Nothing Then
+                HookDynamicSubtree(pop)
+                If pop.Child IsNot Nothing Then
+                    Walk(pop.Child, visited)
+                End If
+            End If
+
+            Dim tabs = TryCast(node, TabControl)
+            If tabs IsNot Nothing Then
+                HookDynamicSubtree(tabs)
             End If
 
             For Each child In LogicalTreeHelper.GetChildren(node)
                 Dim dep = TryCast(child, DependencyObject)
-                If dep IsNot Nothing Then Walk(dep)
+                If dep IsNot Nothing Then Walk(dep, visited)
             Next
+
+            If TypeOf node Is Visual OrElse TypeOf node Is Visual3D Then
+                Dim count = VisualTreeHelper.GetChildrenCount(node)
+                For i As Integer = 0 To count - 1
+                    Dim vChild = VisualTreeHelper.GetChild(node, i)
+                    If vChild IsNot Nothing Then Walk(vChild, visited)
+                Next
+            End If
         End Sub
 
         Private Sub Localize(owner As DependencyObject, prop As DependencyProperty)

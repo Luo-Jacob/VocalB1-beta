@@ -247,10 +247,21 @@ Namespace ViewModels
             ShowUndoHistoryCommand = New RelayCommand(Sub() ShowUndoHistory())
             ResetVocalBusCommand = New RelayCommand(Sub() ResetVocalBus(), Function() CanEdit)
             GenerateHarmonyCommand = New RelayCommand(Sub() GenerateHarmony(), Function() CanEdit AndAlso SelectedSinger?.Model IsNot Nothing AndAlso ActiveLyric IsNot Nothing)
+            OpenOtoEditorCommand = New RelayCommand(Sub() OpenOtoEditor(), Function() SelectedSinger?.Model IsNot Nothing)
+            ExportSubtitleCommand = New RelayCommand(Sub() ExportSubtitle(), Function() ActiveLyric IsNot Nothing AndAlso ActiveLyric.Segments.Count > 0)
+            DetectBgmBpmCommand = New AsyncRelayCommand(Function() DetectBgmBpmAsync(), Function() CanEdit AndAlso Not String.IsNullOrWhiteSpace(_project.BgmPath) AndAlso File.Exists(_project.BgmPath), AddressOf ReportError)
+            CheckForUpdatesCommand = New AsyncRelayCommand(Function() CheckForUpdatesAsync(), Function() Not IsBusy, AddressOf ReportError)
 
             _autoSaveTimer = New DispatcherTimer() With {.Interval = TimeSpan.FromSeconds(60)}
             AddHandler _autoSaveTimer.Tick, Sub() TryAutoSave()
             _autoSaveTimer.Start()
+
+            Dim startupUpdateTimer = New DispatcherTimer() With {.Interval = TimeSpan.FromSeconds(3)}
+            AddHandler startupUpdateTimer.Tick, Sub()
+                                                    startupUpdateTimer.Stop()
+                                                    Dim unused = CheckForUpdatesAsync(silent:=True)
+                                                End Sub
+            startupUpdateTimer.Start()
 
             _playheadTimer = New DispatcherTimer(DispatcherPriority.Render) With {
                 .Interval = TimeSpan.FromMilliseconds(33)
@@ -451,6 +462,10 @@ Namespace ViewModels
         Public ReadOnly Property ShowUndoHistoryCommand As ICommand
         Public ReadOnly Property ResetVocalBusCommand As ICommand
         Public ReadOnly Property GenerateHarmonyCommand As ICommand
+        Public ReadOnly Property OpenOtoEditorCommand As ICommand
+        Public ReadOnly Property ExportSubtitleCommand As ICommand
+        Public ReadOnly Property DetectBgmBpmCommand As ICommand
+        Public ReadOnly Property CheckForUpdatesCommand As ICommand
 
         Public Property LoopEnabled As Boolean
             Get
@@ -654,11 +669,11 @@ Namespace ViewModels
             Get
                 Dim label As String
                 Select Case _preferences.ThemeMode
-                    Case "Dark" : label = "深邃曜石暗"
-                    Case "Light" : label = "护眼冷灰浅"
-                    Case Else : label = $"跟随系统（当前：{If(ThemeManager.IsLight, "浅色", "深色")}）"
+                    Case "Dark" : label = LanguageService.Translate("深邃曜石暗")
+                    Case "Light" : label = LanguageService.Translate("护眼冷灰浅")
+                    Case Else : label = LanguageService.TranslateFormat("跟随系统（当前：{0}）", LanguageService.Translate(If(ThemeManager.IsLight, "浅色", "深色")))
                 End Select
-                Return $"当前主题：{label}"
+                Return LanguageService.TranslateFormat("当前主题：{0}", label)
             End Get
         End Property
 
@@ -710,16 +725,16 @@ Namespace ViewModels
         Public ReadOnly Property CurrentAccentLabel As String
             Get
                 If Not String.IsNullOrWhiteSpace(_preferences.CustomAccentHex) Then
-                    Return $"当前强调色：自定义 {_preferences.CustomAccentHex}"
+                    Return LanguageService.TranslateFormat("当前强调色：自定义 {0}", _preferences.CustomAccentHex)
                 End If
                 Dim label As String
                 Select Case _preferences.AccentPreset
-                    Case "CyberViolet" : label = "青紫赛博"
-                    Case "StudioAmber" : label = "暖琥珀录音棚"
-                    Case "Graphite" : label = "极简石墨灰"
-                    Case Else : label = "冰蓝深空"
+                    Case "CyberViolet" : label = LanguageService.Translate("青紫赛博")
+                    Case "StudioAmber" : label = LanguageService.Translate("暖琥珀")
+                    Case "Graphite" : label = LanguageService.Translate("极简石墨")
+                    Case Else : label = LanguageService.Translate("冰蓝深空")
                 End Select
-                Return $"当前强调色：{label}"
+                Return LanguageService.TranslateFormat("当前强调色：{0}", label)
             End Get
         End Property
 
@@ -727,11 +742,11 @@ Namespace ViewModels
             Get
                 Dim label As String
                 Select Case _preferences.BackdropMode
-                    Case "Acrylic" : label = "Acrylic 亚克力"
-                    Case "Solid" : label = "纯色低功耗"
+                    Case "Acrylic" : label = "Acrylic"
+                    Case "Solid" : label = LanguageService.Translate("纯色")
                     Case Else : label = "Mica Alt"
                 End Select
-                Return $"当前窗口材质：{label}"
+                Return LanguageService.TranslateFormat("当前窗口材质：{0}", label)
             End Get
         End Property
 
@@ -1745,9 +1760,9 @@ Namespace ViewModels
                 If Not _languageReady OrElse value Is Nothing Then Return
                 If Not SetProperty(_selectedLanguage, value) Then Return
                 LanguageService.[Select](value.Pack.Code)
+                RefreshLanguageText()
                 Dim win = Application.Current?.MainWindow
                 If win IsNot Nothing Then LanguageService.Apply(win)
-                RefreshLanguageText()
             End Set
         End Property
 
@@ -3036,7 +3051,8 @@ Namespace ViewModels
         Private Async Function RenderAsync() As Task
             If IsBusy Then Return
 
-            Dim singersToRender = _project.Singers.Where(Function(s) s.Enabled).ToList()
+            Dim hasSolo = _project.Singers.Any(Function(s) s.Enabled AndAlso s.Solo)
+            Dim singersToRender = _project.Singers.Where(Function(s) s.Enabled AndAlso (Not hasSolo OrElse s.Solo)).ToList()
             Dim instrumentsToRender = _project.InstrumentTracks.Where(Function(t) t.Enabled).ToList()
             If singersToRender.Count = 0 AndAlso instrumentsToRender.Count = 0 Then
                 ReportError(New StageException(NameOf(MainViewModel), "render", LanguageService.Translate("没有启用的歌手或乐器轨。")))
@@ -3121,7 +3137,7 @@ Namespace ViewModels
                     Dim track = instrumentsToRender(j)
                     Dim instPlugin = _services.Plugins.FindInstrumentPlugin(track.PluginId)
                     If instPlugin Is Nothing Then
-                        AddLog("warn", $"乐器轨「{track.Name}」引用插件「{track.PluginId}」未安装或已禁用，已跳过。")
+                        AddLogFormat("warn", "乐器轨「{0}」引用插件「{1}」未安装或已禁用，已跳过。", track.Name, track.PluginId)
                         Continue For
                     End If
 
@@ -3131,10 +3147,10 @@ Namespace ViewModels
                             Dim instWav = Path.Combine(folder, $"instrument_{j + 1:00}.wav")
                             PluginAudioPipeline.WriteInstrumentTrackWav(instWav, rendered.Left, rendered.Right, rendered.SampleRate, track.MixGain, track.Pan, bitDepth)
                             outputs.Add(instWav)
-                            AddLog("info", $"乐器轨「{track.Name}」渲染完成（{rendered.Left.Length / CDbl(Math.Max(1, rendered.SampleRate)):0.0}s）。")
+                            AddLogFormat("info", "乐器轨「{0}」渲染完成（{1:0.0}s）。", track.Name, rendered.Left.Length / CDbl(Math.Max(1, rendered.SampleRate)))
                         End If
                     Catch ex As Exception
-                        AddLog("warn", $"乐器轨「{track.Name}」渲染异常已跳过：{ex.Message}")
+                        AddLogFormat("warn", "乐器轨「{0}」渲染异常已跳过：{1}", track.Name, ex.Message)
                     End Try
                 Next
 
@@ -3387,7 +3403,7 @@ Namespace ViewModels
                         PluginWorkspaceViews.Add(New WorkspaceViewTabRow(wv, elem))
                     End If
                 Catch ex As Exception
-                    AddLog("warn", $"插件扩展视图「{wv.Descriptor.Title}」创建失败：{ex.Message}")
+                    AddLogFormat("warn", "插件扩展视图「{0}」创建失败：{1}", wv.Descriptor.Title, ex.Message)
                 End Try
             Next
             SelectedPluginWorkspaceView = If(PluginWorkspaceViews.FirstOrDefault(Function(v) v.Item.Descriptor.Id = prevViewId), PluginWorkspaceViews.FirstOrDefault())
@@ -3423,7 +3439,7 @@ Namespace ViewModels
                 RefreshPluginCatalogUi()
                 RebuildRows()
                 BumpGraph()
-                AddLog("info", $"民间插件已安装并加载：{installedPath}")
+                AddLogFormat("info", "民间插件已安装并加载：{0}", installedPath)
             Catch ex As Exception
                 ReportError(ex)
             End Try
@@ -3475,7 +3491,7 @@ Namespace ViewModels
                 Dim proj = chosen.Plugin.ImportProject(chosen.Descriptor.Id, dialog.FileName, _pluginHostContext)
                 If proj IsNot Nothing Then
                     LoadProject(proj, Nothing)
-                    AddLog("info", $"插件已导入工程：{dialog.FileName}")
+                    AddLogFormat("info", "插件已导入工程：{0}", dialog.FileName)
                     Return
                 End If
 
@@ -3506,7 +3522,7 @@ Namespace ViewModels
             Dim chosen = If(dialog.FilterIndex >= 1 AndAlso dialog.FilterIndex <= formats.Count, formats(dialog.FilterIndex - 1), formats(0))
             Try
                 chosen.Plugin.ExportProject(chosen.Descriptor.Id, _project.Clone(), dialog.FileName, _pluginHostContext)
-                AddLog("info", $"插件导出成功：{dialog.FileName}")
+                AddLogFormat("info", "插件导出成功：{0}", dialog.FileName)
             Catch ex As Exception
                 ReportError(ex)
             End Try
@@ -3778,9 +3794,14 @@ Namespace ViewModels
 
         Public Sub RefreshLanguageText()
             OnPropertyChanged(NameOf(StatusText))
+            OnPropertyChanged(NameOf(RenderPerfText))
             OnPropertyChanged(NameOf(PreviewInfo))
+            OnPropertyChanged(NameOf(EngineInfo))
             OnPropertyChanged(NameOf(RollModeText))
             OnPropertyChanged(NameOf(ThemeToggleText))
+            OnPropertyChanged(NameOf(CurrentThemeModeLabel))
+            OnPropertyChanged(NameOf(CurrentAccentLabel))
+            OnPropertyChanged(NameOf(CurrentBackdropLabel))
             OnPropertyChanged(NameOf(ProjectPathText))
             OnPropertyChanged(NameOf(DictionaryName))
             OnPropertyChanged(NameOf(DictionaryPathText))
@@ -3791,6 +3812,7 @@ Namespace ViewModels
             OnPropertyChanged(NameOf(UnitFormantInfo))
             OnPropertyChanged(NameOf(UnitFormantHint))
             OnPropertyChanged(NameOf(PluginsButtonText))
+            For Each item In EngineBackends : item.Refresh() : Next
             For Each row In Singers : row.Refresh() : Next
             For Each row In Lyrics : row.Refresh() : Next
             For Each row In ParameterSets : row.Refresh() : Next
@@ -3798,6 +3820,8 @@ Namespace ViewModels
             For Each row In LyricUnits : row.Refresh() : Next
             For Each row In ParameterKeyRows : row.RefreshText() : Next
             For Each row In VoicebankFields : row.Refresh() : Next
+            For Each row In InstrumentTracks : row.Refresh() : Next
+            For Each row In MasterEffects : row.Refresh() : Next
             _selectedNodeRow?.Refresh()
             BumpGraph()
             For Each row In DictionaryEntries : row.Refresh() : Next
@@ -4002,7 +4026,10 @@ Namespace ViewModels
                 File.Copy(_lastMixPath, Path.Combine(outDir, "master_mix.wav"), overwrite:=True)
                 count += 1
                 AddLogFormat("info", "分轨导出成功：共 {0} 个 WAV 文件已保存至 {1}", count, outDir)
-                MessageBox.Show($"已成功导出 {count} 个分轨与总混 WAV 至：{Environment.NewLine}{outDir}", "分轨导出完成", MessageBoxButton.OK, MessageBoxImage.Information)
+                MessageBox.Show(
+                    LanguageService.TranslateFormat("已成功导出 {0} 个分轨与总混 WAV 至：\n{1}", count, outDir),
+                    LanguageService.Translate("分轨导出完成"),
+                    MessageBoxButton.OK, MessageBoxImage.Information)
             Catch ex As Exception
                 ReportError(ex)
             End Try
@@ -4035,11 +4062,11 @@ Namespace ViewModels
 
         Private Sub ShowUndoHistory()
             If _undoDescriptions.Count = 0 Then
-                MessageBox.Show("当前暂无可撤销的历史步骤。", "撤销历史", MessageBoxButton.OK, MessageBoxImage.Information)
+                MessageBox.Show(LanguageService.Translate("当前暂无可撤销的历史步骤。"), LanguageService.Translate("撤销历史"), MessageBoxButton.OK, MessageBoxImage.Information)
                 Return
             End If
             Dim lines = _undoDescriptions.AsEnumerable().Reverse().Take(25)
-            MessageBox.Show(String.Join(Environment.NewLine, lines), $"最近撤销历史（共 {_undoStack.Count} 步）", MessageBoxButton.OK, MessageBoxImage.Information)
+            MessageBox.Show(String.Join(Environment.NewLine, lines), LanguageService.TranslateFormat("最近撤销历史（共 {0} 步）", _undoStack.Count), MessageBoxButton.OK, MessageBoxImage.Information)
         End Sub
 
         Private Shared Function AutoSavePath() As String
@@ -4073,8 +4100,8 @@ Namespace ViewModels
                 Dim info = New FileInfo(p)
                 If (DateTime.Now - info.LastWriteTime).TotalHours > 24 Then Return
                 Dim res = MessageBox.Show(
-                    $"检测到上次未保存的自动恢复快照（{info.LastWriteTime:yyyy-MM-dd HH:mm:ss}），是否恢复？",
-                    "自动恢复工程", MessageBoxButton.YesNo, MessageBoxImage.Question)
+                    LanguageService.TranslateFormat("检测到上次未保存的自动恢复快照（{0}），是否恢复？", info.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")),
+                    LanguageService.Translate("自动恢复工程"), MessageBoxButton.YesNo, MessageBoxImage.Question)
                 If res = MessageBoxResult.Yes Then
                     Dim recovered = ProjectJson.Load(p, Path.GetDirectoryName(p))
                     LoadProject(recovered, Nothing)
@@ -4205,6 +4232,114 @@ Namespace ViewModels
             clonedSinger.Spatial.X.Add(New SpatialPoint With {.Beat = 1.0, .Value = Math.Clamp(panX, -1.0, 1.0)})
             _project.Singers.Add(clonedSinger)
         End Sub
+
+        Private Sub OpenOtoEditor()
+            Dim singer = SelectedSinger?.Model
+            If singer Is Nothing OrElse String.IsNullOrWhiteSpace(singer.LibraryRoot) OrElse Not Directory.Exists(singer.LibraryRoot) Then
+                ReportError(New StageException(NameOf(MainViewModel), "oto-editor", LanguageService.Translate("请先为当前歌手选择一个有效的声库目录。")))
+                Return
+            End If
+
+            Dim win = New OtoEditorWindow(singer.LibraryRoot, _services.Playback)
+            win.Owner = Application.Current?.MainWindow
+            win.ShowDialog()
+            If win.SavedAny Then
+                VoicebankAnalysisCache.Invalidate(singer.LibraryRoot)
+                VocalB1.Engine.Native.NativeEngineInterop.ClearWavCache()
+                AddLogFormat("info", "已保存声库「{0}」的 oto.ini 校准并刷新缓存。", singer.Name)
+            End If
+        End Sub
+
+        Private Sub ExportSubtitle()
+            If ActiveLyric Is Nothing OrElse ActiveLyric.Segments.Count = 0 Then Return
+            Dim dlg = New SaveFileDialog With {
+                .Title = LanguageService.Translate("导出歌词字幕"),
+                .Filter = "LRC 歌词字幕 (*.lrc)|*.lrc|SRT 字幕 (*.srt)|*.srt",
+                .FileName = If(String.IsNullOrWhiteSpace(ActiveLyric.Name), "lyrics", ActiveLyric.Name) & ".lrc"
+            }
+            If dlg.ShowDialog() <> True Then Return
+
+            Dim isSrt = String.Equals(Path.GetExtension(dlg.FileName), ".srt", StringComparison.OrdinalIgnoreCase)
+            Dim content = If(isSrt, SubtitleExporter.ToSrt(ActiveLyric, Bpm), SubtitleExporter.ToLrc(ActiveLyric, Bpm))
+            File.WriteAllText(dlg.FileName, content, New System.Text.UTF8Encoding(False))
+            AddLogFormat("info", "已导出字幕文件：{0}", dlg.FileName)
+        End Sub
+
+        Private Async Function DetectBgmBpmAsync() As Task
+            Dim path = _project.BgmPath
+            If String.IsNullOrWhiteSpace(path) OrElse Not File.Exists(path) Then Return
+            SetStatus("正在分析 BGM 节拍测速…")
+            Dim detected = Await Task.Run(Function() BpmEstimator.EstimateBpm(path))
+            PushUndo("BGM 自动测速 BPM")
+            Bpm = detected
+            SetStatus("BGM 测速完成：{0:0.#} BPM", detected)
+            AddLogFormat("info", "已自动测得 BGM 速度：{0:0.#} BPM，并已应用到工程。", detected)
+        End Function
+
+        Public Async Function CheckForUpdatesAsync(Optional silent As Boolean = False) As Task
+            If Not silent Then
+                SetStatus("正在检查 GitHub 最新版 VocalB1-beta…")
+            End If
+
+            Dim info As RemoteReleaseInfo = Nothing
+            Try
+                info = Await GitHubUpdater.CheckLatestAsync().ConfigureAwait(True)
+            Catch ex As Exception
+                If Not silent Then
+                    SetStatus("检查更新失败。")
+                    MessageBox.Show(
+                        LanguageService.TranslateFormat("无法连接 GitHub 获取更新信息：{0}", ex.Message),
+                        LanguageService.Translate("检查更新"),
+                        MessageBoxButton.OK, MessageBoxImage.Warning)
+                End If
+                Return
+            End Try
+
+            Dim timeText = If(info.UpdatedAtUtc <> DateTimeOffset.MinValue,
+                info.UpdatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
+                LanguageService.Translate("未知时间"))
+            Dim sizeMb = info.SizeBytes / 1048576.0
+
+            If silent Then
+                If info.HasUpdate Then
+                    AddLogFormat("info", "检测到 GitHub 最新版本更新（{0}），可点击右上角「检查更新」一键升级。", timeText)
+                    SetStatus("发现新版本更新（{0}），点击右上角更新图标升级。", timeText)
+                End If
+                Return
+            End If
+
+            If Not info.HasUpdate Then
+                SetStatus("当前已是最新构建（{0}）。", timeText)
+                Dim recheck = MessageBox.Show(
+                    LanguageService.TranslateFormat("当前已是最新构建（发布时间：{0}，体积：{1:0.0} MB）。\n是否仍要重新下载并覆盖当前程序？", timeText, sizeMb),
+                    LanguageService.Translate("检查更新"),
+                    MessageBoxButton.YesNo, MessageBoxImage.Information)
+                If recheck <> MessageBoxResult.Yes Then Return
+            Else
+                Dim prompt = MessageBox.Show(
+                    LanguageService.TranslateFormat("发现 GitHub 最新版 VocalB1-beta（发布时间：{0}，体积：{1:0.0} MB）。\n是否立即下载并重启更新？", timeText, sizeMb),
+                    LanguageService.Translate("发现新版本"),
+                    MessageBoxButton.YesNo, MessageBoxImage.Question)
+                If prompt <> MessageBoxResult.Yes Then Return
+            End If
+
+            If Not ConfirmDiscardChanges("更新并重启") Then Return
+
+            Try
+                IsBusy = True
+                Dim progress = New Progress(Of Integer)(Sub(pct)
+                                                            SetStatus("正在下载更新：{0}%", pct)
+                                                        End Sub)
+                Dim scriptPath = Await GitHubUpdater.DownloadAndPrepareUpdateAsync(info, progress).ConfigureAwait(True)
+                SetStatus("更新包就绪，正在重启应用…")
+                GitHubUpdater.LaunchUpdaterAndRestart(scriptPath)
+                Application.Current?.Shutdown()
+            Catch ex As Exception
+                ReportError(ex)
+            Finally
+                IsBusy = False
+            End Try
+        End Function
     End Class
 
 End Namespace

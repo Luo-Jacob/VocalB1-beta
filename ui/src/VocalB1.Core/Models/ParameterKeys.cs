@@ -26,6 +26,8 @@ public static class ParameterKeys
         Add(new Definition("jitter", "抖动强度", 0, 100, 0));
         Add(new Definition("shimmer", "振幅抖动", 0, 100, 0));
         Add(new Definition("matchRmsTo", "目标响度", 0, 2, 0.3));
+        Add(new Definition("formantShift", "声线偏移", -12, 12, 0));
+        Add(new Definition("growl", "怒音强度", 0, 1, 0));
 
         var followDefaults = new[] { 0.5, 0.45, 0.25, 0.15, 0.1, 0.05, 0.0 };
         for (var i = 0; i < 7; i++)

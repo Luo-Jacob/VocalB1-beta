@@ -978,7 +978,8 @@ Namespace Controls
                 If box.IsEmpty OrElse box.Width < 20 Then Continue For
 
                 Dim isSel = (highlight.HasValue AndAlso highlight.Value = i) OrElse _selectedSegmentIds.Contains(segments(i).Id)
-                Dim txt = New FormattedText(segments(i).Lyric, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, TextFace, textSize, If(isSel, _selectedNoteInk, _noteInkBrush), dpi)
+                Dim displayLyric = If(segments(i).IsLegato, "⌒ " & segments(i).Lyric, segments(i).Lyric)
+                Dim txt = New FormattedText(displayLyric, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, TextFace, textSize, If(isSel, _selectedNoteInk, _noteInkBrush), dpi)
                 dc.PushClip(New RectangleGeometry(box))
                 dc.DrawText(txt, New Point(box.X + 3, box.Y + (box.Height - txt.Height) / 2))
                 dc.Pop()
@@ -1807,6 +1808,12 @@ Namespace Controls
             addMenuItem(LanguageService.Translate("设为循环区间"), Sub()
                                                                          RaiseEvent LoopRegionRequested(Me, Tuple.Create(seg.BeatStart, seg.BeatEnd))
                                                                      End Sub)
+            addMenuItem(LanguageService.Translate("切换连音 (Legato)"), Sub()
+                                                                              RaiseEvent EditStarted(Me, EventArgs.Empty)
+                                                                              seg.IsLegato = Not seg.IsLegato
+                                                                              RaiseEvent EditCommitted(Me, EventArgs.Empty)
+                                                                              InvalidateVisual()
+                                                                          End Sub)
             menu.Items.Add(New Separator())
             addMenuItem(LanguageService.Translate("删除选中音符 (Delete)"), Sub()
                                                                                   DeleteSelection()

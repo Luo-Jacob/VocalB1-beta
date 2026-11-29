@@ -274,6 +274,11 @@ public sealed class NativeCEngineClient : IRenderEngine
             var formantShiftMean = plan.Curves.TryGetValue("formantShift", out var fsCurve) && fsCurve.Length > 0
                 ? fsCurve.Average()
                 : 0.0;
+            var growlMean = plan.Curves.TryGetValue("growl", out var grCurve) && grCurve.Length > 0
+                ? grCurve.Average()
+                : 0.0;
+            var finalFormantShift = Math.Clamp(formantShiftMean + plan.SingerFormantShift, -12.0, 12.0);
+            var finalGrowl = Math.Clamp(growlMean + plan.SingerGrowl, 0.0, 1.0);
 
             var resolverByDir = new Dictionary<string, VoicebankSampleResolver>(StringComparer.OrdinalIgnoreCase);
             var segInputs = new NativeEngineInterop.Vb1SegmentInput[plan.Segments.Count];
@@ -305,12 +310,14 @@ public sealed class NativeCEngineClient : IRenderEngine
                     SrcPitchSemitone = PitchMath.TryParseSemitones(s.SrcPitch, out var sp) ? sp : 2.0,
                     DstPitchSemitone = ParseSemitone(s.DstPitch),
                     BreathGain = s.BreathyThr ?? 1.0,
-                    FormantShift = formantShiftMean,
+                    FormantShift = finalFormantShift,
                     TransitionBeats = s.Transition,
                     IsUnvoiced = 0,
                     OtoOffsetMs = otoOffset,
                     OtoConsonantMs = otoConsonant,
                     OtoCutoffMs = otoCutoff,
+                    Growl = finalGrowl,
+                    IsLegato = s.IsLegato ? 1 : 0,
                 };
             }
 

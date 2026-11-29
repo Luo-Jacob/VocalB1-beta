@@ -26,6 +26,8 @@ public static unsafe class NativeEngineInterop
         public double OtoOffsetMs;
         public double OtoConsonantMs;
         public double OtoCutoffMs;
+        public double Growl;
+        public int IsLegato;
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

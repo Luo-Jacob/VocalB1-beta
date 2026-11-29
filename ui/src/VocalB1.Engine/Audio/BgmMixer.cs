@@ -71,6 +71,51 @@ public static class BgmMixer
         return outputPath;
     }
 
+    /// <summary>
+    /// Extracts an oto.ini segment slice [offset .. cutoff] to a temporary 16-bit stereo WAV for auditioning.
+    /// </summary>
+    public static string WriteSliceWav(string wavPath, double offsetMs, double cutoffMs, string outputPath)
+    {
+        var pcm = Decode(wavPath);
+        var sr = Math.Max(1, pcm.SampleRate);
+        var total = (int)pcm.FrameCount;
+        var start = Math.Clamp((int)Math.Round(Math.Max(0.0, offsetMs) * 0.001 * sr), 0, Math.Max(0, total - 1));
+        int end = total;
+        if (cutoffMs < 0.0)
+        {
+            end = start + (int)Math.Round((-cutoffMs) * 0.001 * sr);
+        }
+        else if (cutoffMs > 0.0)
+        {
+            end = total - (int)Math.Round(cutoffMs * 0.001 * sr);
+        }
+        end = Math.Clamp(end, start + Math.Min(64, total - start), total);
+
+        var sliceLen = Math.Max(1, end - start);
+        var dir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+
+        using var output = File.Create(outputPath);
+        WriteHeader(output, sr, sliceLen * 4L);
+        var buffer = new byte[sliceLen * 4];
+        var fade = Math.Min(128, sliceLen / 6);
+        for (var i = 0; i < sliceLen; i++)
+        {
+            var gain = 1.0;
+            if (fade > 0)
+            {
+                if (i < fade) gain *= i / (double)fade;
+                if (sliceLen - 1 - i < fade) gain *= (sliceLen - 1 - i) / (double)fade;
+            }
+            var idx = start + i;
+            BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(i * 4), EncodeSample(pcm.Left[idx] * gain));
+            BinaryPrimitives.WriteInt16LittleEndian(buffer.AsSpan(i * 4 + 2), EncodeSample(pcm.Right[idx] * gain));
+        }
+        output.Write(buffer);
+        return outputPath;
+    }
+
     internal sealed record PcmBuffer(double[] Left, double[] Right, int SampleRate, long FrameCount);
 
     internal static PcmBuffer Decode(string path)

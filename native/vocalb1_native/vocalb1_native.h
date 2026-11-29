@@ -34,6 +34,8 @@ typedef struct Vb1SegmentInput {
     double oto_offset_ms;
     double oto_consonant_ms;
     double oto_cutoff_ms;
+    double growl;
+    int32_t is_legato;
 } Vb1SegmentInput;
 
 typedef void (VB1_CALL* vb1_progress_cb)(double progress, const char* message, void* user_data);
