@@ -1,1 +1,2 @@
 efef16fd80a3597af913d23e247ae18a51c53b20b1a0f33c5ab81846836316f9  vocalb1-beta-win-x64.zip
+3ee1ea10eba4b432951a3de69f7f056c390739b22b704dec5654bb80e23d845f  VocalB1-beta-Setup.exe

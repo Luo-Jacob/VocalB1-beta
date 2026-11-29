@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>VocalB1-beta-Setup</AssemblyName>
+    <ApplicationIcon>..\..\..\VocalB1_Version_1.0.ico</ApplicationIcon>
+    <Product>VocalB1-beta Installer</Product>
+    <Company>Luo-Jacob</Company>
+    <Description>VocalB1-beta Online Installer &amp; Uninstaller</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="..\..\..\VocalB1_Version_1.0.ico" Link="Assets\VocalB1.ico" />
+  </ItemGroup>
+
+</Project>

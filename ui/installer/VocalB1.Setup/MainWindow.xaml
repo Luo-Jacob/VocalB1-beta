@@ -1,0 +1,76 @@
+<Window x:Class="VocalB1.Setup.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="VocalB1-beta 在线安装与卸载"
+        Width="560" Height="490"
+        MinWidth="520" MinHeight="460"
+        ResizeMode="CanMinimize"
+        WindowStartupLocation="CenterScreen"
+        Background="#0F1217">
+    <Grid Margin="22">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#161A22" BorderBrush="#2A3242" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,14">
+            <StackPanel>
+                <TextBlock x:Name="TitleText" Text="VocalB1-beta 在线安装程序" FontSize="17" FontWeight="Bold" Foreground="#79C0FF" />
+                <TextBlock x:Name="SubtitleText" Text="每次安装均从 GitHub 自动拉取最新版并校验完整性" FontSize="12" Foreground="#919EB2" Margin="0,4,0,0" />
+            </StackPanel>
+        </Border>
+
+        <!-- Install Options Panel -->
+        <Border x:Name="InstallPanel" Grid.Row="1" Background="#161A22" BorderBrush="#2A3242" BorderThickness="1" CornerRadius="8" Padding="16">
+            <StackPanel>
+                <TextBlock Text="安装范围" FontWeight="SemiBold" Foreground="#919EB2" Margin="0,0,0,6" />
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                    <RadioButton x:Name="AllUsersRadio" Content="为这台机器安装（所有用户 · Program Files）" IsChecked="True" Margin="0,0,16,0" Checked="OnScopeChanged" />
+                    <RadioButton x:Name="PerUserRadio" Content="仅为我安装（当前用户）" Checked="OnScopeChanged" />
+                </StackPanel>
+
+                <TextBlock Text="安装路径" FontWeight="SemiBold" Foreground="#919EB2" Margin="0,0,0,6" />
+                <Grid Margin="0,0,0,14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="InstallDirBox" Grid.Column="0" Margin="0,0,8,0" />
+                    <Button Grid.Column="1" Content="浏览…" Click="OnBrowseClick" Padding="12,6" />
+                </Grid>
+
+                <TextBlock Text="快捷方式与系统集成" FontWeight="SemiBold" Foreground="#919EB2" Margin="0,0,0,8" />
+                <CheckBox x:Name="DesktopChk" Content="创建桌面快捷方式" IsChecked="True" Margin="0,0,0,6" />
+                <CheckBox x:Name="StartMenuChk" Content="创建开始菜单快捷方式（含卸载入口）" IsChecked="True" Margin="0,0,0,6" />
+                <CheckBox x:Name="AutoStartChk" Content="开机自动启动 VocalB1-beta" IsChecked="False" Margin="0,0,0,6" />
+                <CheckBox x:Name="LaunchChk" Content="安装完成后立即启动 VocalB1-beta" IsChecked="True" Margin="0,0,0,6" />
+            </StackPanel>
+        </Border>
+
+        <!-- Uninstall Panel -->
+        <Border x:Name="UninstallPanel" Grid.Row="1" Visibility="Collapsed" Background="#161A22" BorderBrush="#2A3242" BorderThickness="1" CornerRadius="8" Padding="16">
+            <StackPanel>
+                <TextBlock Text="确认卸载 VocalB1-beta" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8" />
+                <TextBlock x:Name="UninstallPathText" Text="" Foreground="#919EB2" TextWrapping="Wrap" Margin="0,0,0,14" />
+                <CheckBox x:Name="KeepDataChk" Content="保留用户声库与输出目录（voicebank / out）" IsChecked="True" Margin="0,0,0,8" />
+                <TextBlock Text="卸载将自动关闭正在运行的 VocalB1-beta，并清除桌面/开始菜单快捷方式、开机启动项及“添加或删除程序”注册表项。"
+                           Foreground="#919EB2" FontSize="11.5" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <!-- Footer: Progress + Buttons -->
+        <StackPanel Grid.Row="2" Margin="0,14,0,0">
+            <TextBlock x:Name="StatusText" Text="正在准备…" FontSize="12" Foreground="#919EB2" Margin="0,0,0,6" TextTrimming="CharacterEllipsis" />
+            <ProgressBar x:Name="ProgressBar" Height="8" Minimum="0" Maximum="100" Value="0" Background="#1E2430" Foreground="#79C0FF" BorderThickness="0" Margin="0,0,0,12" />
+            <DockPanel>
+                <Button x:Name="SwitchUninstallBtn" DockPanel.Dock="Left" Content="切换到卸载" Click="OnSwitchModeClick" />
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CancelBtn" Content="取消" Margin="0,0,8,0" Click="OnCancelClick" />
+                    <Button x:Name="ActionBtn" Content="立即安装 / 更新" Background="#1B2F48" BorderBrush="#58A6FF" FontWeight="SemiBold" Click="OnActionClick" />
+                </StackPanel>
+            </DockPanel>
+        </StackPanel>
+    </Grid>
+</Window>
