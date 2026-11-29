@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:VocalB1.App.Controls"
         xmlns:converters="clr-namespace:VocalB1.App.Converters"
-        Title="VocalB1 Studio"
+        Title="VocalB1-beta"
         Icon="Assets/VocalB1.ico"
         Height="900" Width="1480"
         MinHeight="720" MinWidth="1180"

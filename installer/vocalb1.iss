@@ -21,10 +21,10 @@
   #define OutDir "..\dist"
 #endif
 
-#define MyAppName "VocalB1"
-#define MyAppShortName "VocalB1"
-#define MyAppPublisher "Xichun Guo"
-#define MyAppURL "https://vocalb1.com"
+#define MyAppName "VocalB1-beta"
+#define MyAppShortName "VocalB1-beta"
+#define MyAppPublisher "Luo-Jacob (orig. cc-shortwave)"
+#define MyAppURL "https://github.com/Luo-Jacob/VocalB1-beta"
 #define MyAppExeName "VocalB1.exe"
 #define MyAppIcon "VocalB1_Version_1.0.ico"
 

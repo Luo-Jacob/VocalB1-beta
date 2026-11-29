@@ -20,9 +20,9 @@
     <ApplicationIcon>..\..\..\VocalB1_Version_1.0.ico</ApplicationIcon>
     <RootNamespace>VocalB1.App</RootNamespace>
     <MyType>Empty</MyType>
-    <Product>VocalB1-beta Studio</Product>
-    <Company>VocalB1</Company>
-    <Description>VocalB1 Singing Synthesizer Studio</Description>
+    <Product>VocalB1-beta</Product>
+    <Company>VocalB1-beta</Company>
+    <Description>VocalB1-beta Singing Synthesizer</Description>
     <Version>2.1.2</Version>
   </PropertyGroup>
 

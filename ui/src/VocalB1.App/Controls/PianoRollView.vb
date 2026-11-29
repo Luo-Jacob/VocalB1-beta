@@ -1788,29 +1788,29 @@ Namespace Controls
                                   menu.Items.Add(item)
                               End Sub
 
-            addMenuItem("上移 1 半音", Sub()
-                                         RaiseEvent EditStarted(Me, EventArgs.Empty)
-                                         Dim semi = SemitoneOf(seg.DstPitch) + 1
-                                         seg.DstPitch = PitchMath.ToPitchName(semi)
-                                         RaiseEvent PitchPreviewRequested(Me, semi)
-                                         RaiseEvent EditCommitted(Me, EventArgs.Empty)
-                                         InvalidateVisual()
-                                     End Sub)
-            addMenuItem("下移 1 半音", Sub()
-                                         RaiseEvent EditStarted(Me, EventArgs.Empty)
-                                         Dim semi = SemitoneOf(seg.DstPitch) - 1
-                                         seg.DstPitch = PitchMath.ToPitchName(semi)
-                                         RaiseEvent PitchPreviewRequested(Me, semi)
-                                         RaiseEvent EditCommitted(Me, EventArgs.Empty)
-                                         InvalidateVisual()
-                                     End Sub)
-            addMenuItem("设为循环区间", Sub()
-                                           RaiseEvent LoopRegionRequested(Me, Tuple.Create(seg.BeatStart, seg.BeatEnd))
-                                       End Sub)
+            addMenuItem(LanguageService.Translate("上移 1 半音"), Sub()
+                                                                       RaiseEvent EditStarted(Me, EventArgs.Empty)
+                                                                       Dim semi = SemitoneOf(seg.DstPitch) + 1
+                                                                       seg.DstPitch = PitchMath.ToPitchName(semi)
+                                                                       RaiseEvent PitchPreviewRequested(Me, semi)
+                                                                       RaiseEvent EditCommitted(Me, EventArgs.Empty)
+                                                                       InvalidateVisual()
+                                                                   End Sub)
+            addMenuItem(LanguageService.Translate("下移 1 半音"), Sub()
+                                                                       RaiseEvent EditStarted(Me, EventArgs.Empty)
+                                                                       Dim semi = SemitoneOf(seg.DstPitch) - 1
+                                                                       seg.DstPitch = PitchMath.ToPitchName(semi)
+                                                                       RaiseEvent PitchPreviewRequested(Me, semi)
+                                                                       RaiseEvent EditCommitted(Me, EventArgs.Empty)
+                                                                       InvalidateVisual()
+                                                                   End Sub)
+            addMenuItem(LanguageService.Translate("设为循环区间"), Sub()
+                                                                         RaiseEvent LoopRegionRequested(Me, Tuple.Create(seg.BeatStart, seg.BeatEnd))
+                                                                     End Sub)
             menu.Items.Add(New Separator())
-            addMenuItem("删除选中音符 (Delete)", Sub()
-                                                DeleteSelection()
-                                            End Sub)
+            addMenuItem(LanguageService.Translate("删除选中音符 (Delete)"), Sub()
+                                                                                  DeleteSelection()
+                                                                              End Sub)
 
             menu.PlacementTarget = Me
             menu.IsOpen = True

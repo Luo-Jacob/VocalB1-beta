@@ -1002,7 +1002,7 @@ Namespace ViewModels
 
         Public ReadOnly Property AppVersionText As String
             Get
-                Return $"v{_appVersion}"
+                Return String.Empty
             End Get
         End Property
 
@@ -2517,7 +2517,7 @@ Namespace ViewModels
 
             Dim socket = ParameterNodeGraph.SocketOfKey(key.Key)
             If socket < 0 Then
-                AddLog("warn", $"「{key.Definition.Label}」不属于共振峰/气声汇总，继续使用基础值。")
+                AddLogFormat("warn", "「{0}」不属于共振峰/气声汇总，继续使用基础值。", key.Definition.Label)
                 Return
             End If
 
@@ -2528,7 +2528,7 @@ Namespace ViewModels
             graph.Connect(group.Id, 0, output.Id, socket)
             SelectedNode = group
             NotifyGraphChanged()
-            AddLog("info", $"节点图：{NodeCatalog.Get(groupKind).Title} 已接到参数输出，「{key.Definition.Label}」生效。")
+            AddLogFormat("info", "节点图：{0} 已接到参数输出，「{1}」生效。", NodeCatalog.Get(groupKind).Title, key.Definition.Label)
         End Sub
 
         Private Sub AddNode(kind As NodeKind)
@@ -2555,7 +2555,7 @@ Namespace ViewModels
 
             SelectedNode = node
             NotifyGraphChanged()
-            AddLog("info", $"节点图：添加「{NodeCatalog.Get(kind).Title}」节点。")
+            AddLogFormat("info", "节点图：添加「{0}」节点。", NodeCatalog.Get(kind).Title)
         End Sub
 
         Private Sub AddSelectedPluginNode()
@@ -2580,7 +2580,7 @@ Namespace ViewModels
                 runtimeDef)
             SelectedNode = node
             NotifyGraphChanged()
-            AddLog("info", $"节点图：添加插件节点「{choice.Item.Descriptor.Title}」。")
+            AddLogFormat("info", "节点图：添加插件节点「{0}」。", choice.Item.Descriptor.Title)
         End Sub
 
         Private Sub RemoveSelectedNode()
@@ -2794,7 +2794,7 @@ Namespace ViewModels
             Try
                 Dim dictionary = DictionaryJson.Load(dialog.FileName)
                 ApplyDictionary(dictionary, dialog.FileName)
-                AddLog("info", $"已导入字典「{dictionary.Name}」（{dictionary.Entries.Count} 条）。")
+                AddLogFormat("info", "已导入字典「{0}」（{1} 条）。", dictionary.Name, dictionary.Entries.Count)
                 For Each issue In dictionary.Validate()
                     AddLog("warn", "字典：" & issue)
                 Next
@@ -2855,7 +2855,7 @@ Namespace ViewModels
                 OnPropertyChanged(NameOf(RollRevision))
                 RefreshSegments()
                 RefreshLyricUnits()
-                AddLog("info", $"插入字典条目「{entry.Text}」：{segs.Count} 段。")
+                AddLogFormat("info", "插入字典条目「{0}」：{1} 段。", entry.Text, segs.Count)
             Catch ex As Exception
                 ReportError(ex)
             End Try
@@ -3166,9 +3166,9 @@ Namespace ViewModels
 
                 Dim nc = _services.SwitchableEngine.NativeClient
                 If _services.SwitchableEngine.ActiveBackend = EngineBackend.NativeC Then
-                    RenderPerfText = $"耗时 {nc.LastRenderElapsedMs} ms · 缓存命中 {nc.LastCacheHits} · 峰值 {nc.LastPeakDbfs:0.0} dBFS"
+                    RenderPerfText = LanguageService.TranslateFormat("耗时 {0} ms · 缓存命中 {1} · 峰值 {2:0.0} dBFS", nc.LastRenderElapsedMs, nc.LastCacheHits, nc.LastPeakDbfs)
                 Else
-                    RenderPerfText = "Python 引擎渲染完成"
+                    RenderPerfText = LanguageService.Translate("Python 引擎渲染完成")
                 End If
 
                 SetPreviewInfo("{0} 个歌手 · {1} 个乐器 · {2}", singersToRender.Count, instrumentsToRender.Count, DateTime.Now.ToString("HH:mm:ss"))
@@ -3530,7 +3530,7 @@ Namespace ViewModels
             _project.InstrumentTracks.Add(track)
             RebuildRows()
             SelectedInstrumentTrack = InstrumentTracks.FirstOrDefault(Function(r) r.Id = track.Id)
-            AddLog("info", $"已添加乐器轨「{track.Name}」。")
+            AddLogFormat("info", "已添加乐器轨「{0}」。", track.Name)
             _pluginHostContext.RaiseProjectChanged()
         End Sub
 
@@ -3666,7 +3666,7 @@ Namespace ViewModels
         Private Sub SetCustomAccentHex(rawHex As String)
             Dim parsed As Color
             If Not ThemeManager.TryParseHexColor(rawHex, parsed) Then
-                AddLog("warn", $"无效的颜色代码：{rawHex}（请输入 #RRGGBB）")
+                AddLogFormat("warn", "无效的颜色代码：{0}（请输入 #RRGGBB）", rawHex)
                 Return
             End If
             Dim normalized = $"#{parsed.R:X2}{parsed.G:X2}{parsed.B:X2}"
@@ -4122,13 +4122,13 @@ Namespace ViewModels
             Dim chosen As String = Nothing
             Dim stack = New System.Windows.Controls.StackPanel With {.Margin = New Thickness(18)}
             stack.Children.Add(New System.Windows.Controls.TextBlock With {
-                .Text = $"基于歌手「{baseSinger.Name}」生成和声/合唱音轨：",
+                .Text = LanguageService.TranslateFormat("基于歌手「{0}」生成和声/合唱音轨：", baseSinger.Name),
                 .TextWrapping = TextWrapping.Wrap,
                 .Margin = New Thickness(0, 0, 0, 12),
                 .Foreground = TryCast(Application.Current?.TryFindResource("TextBrush"), Brush)
             })
             Dim addPreset = Sub(key As String, label As String)
-                                Dim b = New System.Windows.Controls.Button With {.Content = label, .Margin = New Thickness(0, 0, 0, 6), .Padding = New Thickness(10, 6, 10, 6)}
+                                Dim b = New System.Windows.Controls.Button With {.Content = LanguageService.Translate(label), .Margin = New Thickness(0, 0, 0, 6), .Padding = New Thickness(10, 6, 10, 6)}
                                 AddHandler b.Click, Sub()
                                                         chosen = key
                                                         dlg.DialogResult = True
